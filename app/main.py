@@ -13,9 +13,10 @@ from app.config import Settings, get_settings
 from app.db import create_engine
 from app.events import InMemoryEventBroker
 from app.ratelimit import RateLimiter
-from app.routers import auth, jobs, profile, uploads
+from app.routers import auth, billing, jobs, profile, uploads
 from app.seed import reconcile_orphan_jobs, seed_demo
 from app.services.cleanup import periodic_cleanup
+from app.services.email import LogEmailSender, ResendEmailSender
 from app.services.pipeline import MockPipelineRunner
 from app.services.runpod import HttpRunpodClient, RunpodPipelineRunner
 from app.storage import LocalObjectStorage, R2ObjectStorage
@@ -64,7 +65,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        if settings.seed_demo:
+        if settings.is_seed_demo_enabled():
             await seed_demo(app.state.sessionmaker, app.state.storage, settings)
         await reconcile_orphan_jobs(
             app.state.sessionmaker, settings, runner=app.state.runner
@@ -119,6 +120,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     else:
         app.state.storage = LocalObjectStorage(settings.storage_dir, settings.secret_key)
     app.state.broker = InMemoryEventBroker()
+    if settings.resend_api_key:
+        app.state.email_sender = ResendEmailSender(
+            settings.resend_api_key, settings.email_from
+        )
+    else:
+        app.state.email_sender = LogEmailSender()
     if settings.pipeline_runner == "runpod":
         runpod_client = HttpRunpodClient(
             api_key=settings.runpod_api_key or "",
@@ -169,6 +176,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ready"}
 
     app.include_router(auth.router)
+    app.include_router(billing.router)
     app.include_router(profile.router)
     app.include_router(uploads.router)
     app.include_router(jobs.router)

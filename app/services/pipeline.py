@@ -11,7 +11,7 @@ from app.config import Settings
 from app.demo_data import demo_transcript
 from app.events import EventBroker
 from app.models import Job, JobArtifact, UserProfile, utcnow
-from app.services.credits import add_ledger_entry, reserve_minutes
+from app.services.credits import add_ledger_entry, refund_amount_for_job
 from app.services.roughcut import write_before_artifacts, write_cut_outputs
 from app.services.stages import enabled_stages
 from app.storage import ObjectStorage
@@ -192,7 +192,7 @@ class MockPipelineRunner:
                 await add_ledger_entry(
                     session,
                     profile,
-                    delta=reserve_minutes(job.duration_seconds),
+                    delta=await refund_amount_for_job(session, job),
                     reason="job_refund",
                     job_id=job.id,
                 )

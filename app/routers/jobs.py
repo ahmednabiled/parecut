@@ -38,7 +38,12 @@ from app.services.jobs import (
 )
 from app.services.pipeline import PipelineRunner, get_runner
 from app.services.roughcut import regenerate_cut_outputs
-from app.storage import ObjectStorage, get_storage
+from app.storage import (
+    LocalObjectStorage,
+    ObjectStorage,
+    R2ObjectStorage,
+    get_storage,
+)
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
@@ -164,7 +169,9 @@ def _cache_peaks(cache_key: tuple[str, int], peaks: list[float]) -> None:
         PEAKS_CACHE.pop(next(iter(PEAKS_CACHE)))
 
 
-def compute_peaks(data: bytes, points: int) -> list[float]:
+def compute_peaks_from_input(source: str | bytes, points: int) -> list[float]:
+    input_arg = "pipe:0" if isinstance(source, bytes) else source
+    stdin_data = source if isinstance(source, bytes) else None
     try:
         result = subprocess.run(
             [
@@ -173,7 +180,7 @@ def compute_peaks(data: bytes, points: int) -> list[float]:
                 "-loglevel",
                 "error",
                 "-i",
-                "pipe:0",
+                input_arg,
                 "-vn",
                 "-ac",
                 "1",
@@ -183,7 +190,7 @@ def compute_peaks(data: bytes, points: int) -> list[float]:
                 "s16le",
                 "pipe:1",
             ],
-            input=data,
+            input=stdin_data,
             check=True,
             capture_output=True,
             timeout=60,
@@ -210,6 +217,10 @@ def compute_peaks(data: bytes, points: int) -> list[float]:
         if len(peaks) >= points:
             break
     return peaks
+
+
+def compute_peaks(data: bytes, points: int) -> list[float]:
+    return compute_peaks_from_input(data, points)
 
 
 async def peaks_payload(
@@ -240,8 +251,13 @@ async def peaks_payload(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found"
         )
-    data = await storage.get(key)
-    peaks = await asyncio.to_thread(compute_peaks, data, points)
+    if isinstance(storage, LocalObjectStorage):
+        source: str | bytes = str(storage._path(key))
+    elif isinstance(storage, R2ObjectStorage):
+        source = storage.signed_download_url(key, Path(key).name, 300)
+    else:
+        source = await storage.get(key)
+    peaks = await asyncio.to_thread(compute_peaks_from_input, source, points)
     _cache_peaks(cache_key, peaks)
     try:
         await storage.put(

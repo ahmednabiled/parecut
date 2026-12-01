@@ -6,6 +6,7 @@ import type { Job, JobStatus, ProfileResponse } from "../api/types";
 import { useAuth } from "../auth/AuthProvider";
 import Icon from "../components/Icon";
 import StatusPill from "../components/StatusPill";
+import { formatCredits } from "../lib/credits";
 import { formatDuration } from "../lib/format";
 
 type StatusFilter = "all" | JobStatus;
@@ -121,15 +122,23 @@ export default function Dashboard() {
       <section className="mt-8 overflow-hidden rounded-xl border border-outline-variant bg-surface-container">
         <div className="grid lg:grid-cols-[1.45fr_1fr]">
           <div className="p-6">
-            <p className="text-[13px] text-on-surface-variant">Processing credits</p>
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
+              <p className="text-[13px] text-on-surface-variant">Processing credits</p>
+              <Link
+                to="/billing"
+                className="text-[12px] font-medium text-on-surface underline decoration-outline underline-offset-4 transition-colors duration-150 ease-standard hover:decoration-on-surface"
+              >
+                Top up credits
+              </Link>
+            </div>
             <p className="mt-2 font-mono text-[40px] font-medium leading-none tracking-[-0.03em]">
-              {balance.toFixed(1)}
+              {formatCredits(balance)}
               <span className="ml-2 font-sans text-sm font-normal tracking-normal text-on-surface-variant">
-                minutes
+                credits
               </span>
             </p>
             <p className="mt-4 max-w-[46ch] text-[13px] leading-5 text-on-surface-variant">
-              Charges are reserved when a job starts and refunded if it fails.
+              Charges are reserved when an effect starts and refunded if it fails.
             </p>
           </div>
 

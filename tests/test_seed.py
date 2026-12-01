@@ -87,5 +87,5 @@ async def test_reconcile_marks_running_job_failed_and_refunds(tmp_path):
         ).one()
         assert job.status == "failed"
         assert job.error_code == "server_restart"
-        assert refund.delta_minutes == Decimal("2")
-        assert profile.credit_balance_minutes == Decimal("12")
+        assert refund.delta_minutes == Decimal("22")
+        assert profile.credit_balance_minutes == Decimal("32")

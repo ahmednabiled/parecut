@@ -255,7 +255,7 @@ export default function Timeline({
   }
 
   return (
-    <section className="rounded-xl border border-outline-variant bg-surface-container p-5 xl:flex xl:h-full xl:min-h-0 xl:flex-col">
+    <section className="rounded-xl border border-outline-variant bg-surface-container p-5 lg:flex lg:h-full lg:min-h-0 lg:flex-col">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <button
@@ -298,7 +298,7 @@ export default function Timeline({
         </div>
       </div>
 
-      <div className="mt-4 flex min-h-0 gap-3 xl:flex-1">
+      <div className="mt-4 flex min-h-0 gap-3 lg:flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div
             onPointerDown={handleHandlePointerDown}
@@ -316,7 +316,7 @@ export default function Timeline({
             ))}
           </div>
 
-          <div className="relative mt-2 h-[20rem] min-h-0 xl:h-auto xl:flex-1">
+          <div className="relative mt-2 h-[20rem] min-h-0 lg:h-auto lg:flex-1">
             <div
               ref={laneRef}
               className={`absolute inset-0 touch-none select-none overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${

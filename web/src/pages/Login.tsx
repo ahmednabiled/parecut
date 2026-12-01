@@ -1,8 +1,8 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
-import type { SessionUser } from "../api/types";
+import type { AuthConfig, SessionUser } from "../api/types";
 import AuthLayout from "../components/AuthLayout";
 import Icon from "../components/Icon";
 
@@ -20,6 +20,19 @@ export default function Login() {
     rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//")
       ? rawNext
       : "/";
+  const oauthError = params.get("error");
+  const bannerError =
+    error ?? (oauthError === "oauth_denied" ? "Google sign-in was canceled." : null);
+
+  const authConfigQuery = useQuery<AuthConfig>({
+    queryKey: ["auth-config"],
+    queryFn: () => apiFetch<AuthConfig>("/api/auth/config"),
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const googleEnabled = authConfigQuery.data?.google_enabled ?? false;
+  const demoEnabled = authConfigQuery.data?.demo_enabled ?? false;
 
   async function loginWith(targetEmail: string, targetPassword: string) {
     setError(null);
@@ -66,6 +79,22 @@ export default function Login() {
       title="Sign in to Parecut"
       subtitle="Your jobs, stems, and cut specifications are waiting."
     >
+      {googleEnabled ? (
+        <div className="mb-6">
+          <a
+            href={`/api/auth/google/start?next=${encodeURIComponent(next)}`}
+            className="inline-flex h-11 w-full items-center justify-center rounded-[20px] border border-outline px-6 text-sm font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high"
+          >
+            Continue with Google
+          </a>
+          <div className="mt-6 flex items-center gap-3">
+            <span className="h-px flex-1 bg-outline-variant" />
+            <span className="text-[12px] text-on-surface-variant">or</span>
+            <span className="h-px flex-1 bg-outline-variant" />
+          </div>
+        </div>
+      ) : null}
+
       <form onSubmit={submit} className="space-y-5" noValidate>
         <div>
           <label
@@ -86,12 +115,20 @@ export default function Login() {
         </div>
 
         <div>
-          <label
-            htmlFor="password"
-            className="mb-2 block text-[13px] font-medium text-on-surface-variant"
-          >
-            Password
-          </label>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <label
+              htmlFor="password"
+              className="block text-[13px] font-medium text-on-surface-variant"
+            >
+              Password
+            </label>
+            <Link
+              to="/forgot-password"
+              className="text-[12px] text-on-surface-variant underline decoration-outline-variant underline-offset-4 transition-colors duration-150 ease-standard hover:text-on-surface hover:decoration-on-surface"
+            >
+              Forgot password?
+            </Link>
+          </div>
           <div className="relative">
             <input
               id="password"
@@ -116,12 +153,12 @@ export default function Login() {
           </div>
         </div>
 
-        {error ? (
+        {bannerError ? (
           <p
             role="alert"
             className="rounded-lg border border-error/25 bg-error-container px-4 py-3 text-sm text-on-error-container"
           >
-            {error}
+            {bannerError}
           </p>
         ) : null}
 
@@ -133,14 +170,16 @@ export default function Login() {
           {pending ? "Signing in…" : "Sign in"}
         </button>
 
-        <button
-          type="button"
-          disabled={pending}
-          onClick={signInDemo}
-          className="h-11 w-full rounded-[20px] border border-outline px-6 text-sm font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          Use demo account
-        </button>
+        {demoEnabled ? (
+          <button
+            type="button"
+            disabled={pending}
+            onClick={signInDemo}
+            className="h-11 w-full rounded-[20px] border border-outline px-6 text-sm font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Use demo account
+          </button>
+        ) : null}
       </form>
 
       <p className="mt-7 text-sm text-on-surface-variant">

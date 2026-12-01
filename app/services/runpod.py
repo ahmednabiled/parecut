@@ -13,7 +13,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.config import Settings
 from app.events import EventBroker
 from app.models import CreditLedger, Job, JobArtifact, UserProfile, utcnow
-from app.services.credits import add_ledger_entry, reserve_minutes
+from app.services.credits import add_ledger_entry, refund_amount_for_job
 from app.services.pipeline import AUDIO_ARTIFACTS
 from app.services.stages import STAGE_ORDER, enabled_stages
 from app.storage import ObjectStorage
@@ -171,6 +171,18 @@ def _progress_updates(output: Any) -> list[tuple[str, int]]:
         except (TypeError, ValueError):
             continue
     return updates
+
+
+def _extract_gpu_seconds(status_payload: dict) -> float | None:
+    exec_ms = status_payload.get("executionTime")
+    delay_ms = status_payload.get("delayTime")
+    total_ms = 0.0
+    found = False
+    for val in (exec_ms, delay_ms):
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+            total_ms += float(val)
+            found = True
+    return round(total_ms / 1000.0, 3) if found else None
 
 
 class RunpodPipelineRunner:
@@ -331,7 +343,12 @@ class RunpodPipelineRunner:
                 await self._set_status(job_id, "running")
                 await self._apply_progress(job_id, output)
             elif state == "COMPLETED":
-                await self._complete(job_id, config, output or {})
+                await self._complete(
+                    job_id,
+                    config,
+                    output or {},
+                    gpu_seconds=_extract_gpu_seconds(status),
+                )
                 return
             elif state in TERMINAL_STATUSES:
                 async with self._sessionmaker() as session:
@@ -409,7 +426,12 @@ class RunpodPipelineRunner:
             await self._broker.publish(job_id, event)
 
     async def _complete(
-        self, job_id: str, config: PipelineConfig, output: dict
+        self,
+        job_id: str,
+        config: PipelineConfig,
+        output: dict,
+        *,
+        gpu_seconds: float | None = None,
     ) -> None:
         async with self._sessionmaker() as session:
             job = await session.get(Job, job_id)
@@ -526,6 +548,7 @@ class RunpodPipelineRunner:
                         delta=Decimal("0"),
                         reason="job_settle",
                         job_id=job.id,
+                        gpu_seconds_internal=gpu_seconds,
                     )
             await session.commit()
 
@@ -555,7 +578,7 @@ class RunpodPipelineRunner:
                 await add_ledger_entry(
                     session,
                     profile,
-                    delta=reserve_minutes(job.duration_seconds),
+                    delta=await refund_amount_for_job(session, job),
                     reason="job_refund",
                     job_id=job.id,
                 )

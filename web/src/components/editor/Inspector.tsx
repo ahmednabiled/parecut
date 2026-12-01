@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { Link } from "react-router-dom";
 import type {
   ArabicDialect,
   AudioFormat,
@@ -7,6 +8,7 @@ import type {
   StudioChain,
   TranscriptionLanguage,
 } from "../../api/types";
+import { estimateEffectCredits } from "../../lib/credits";
 import {
   ARABIC_DIALECTS,
   AUDIO_FORMATS,
@@ -32,6 +34,7 @@ interface Shortfall {
 
 interface InspectorProps {
   effects: Job[];
+  durationSeconds?: number | null;
   applying: EffectName | null;
   onApply: (
     effect: EffectName,
@@ -471,6 +474,7 @@ function matchesPreset(
 
 function EffectRow({
   definition,
+  durationSeconds,
   run,
   busy,
   disabled,
@@ -490,6 +494,7 @@ function EffectRow({
   onApply,
 }: {
   definition: EffectDefinition;
+  durationSeconds?: number | null;
   run: Job | null;
   busy: boolean;
   disabled: boolean;
@@ -517,6 +522,10 @@ function EffectRow({
   const running = run !== null && RUNNING_STATUSES.has(run.status);
   const isEnhance = definition.name === "enhance";
   const isTranscribe = definition.name === "transcribe";
+  const credits = estimateEffectCredits(durationSeconds, definition.name, {
+    dereverb,
+    languages,
+  });
 
   return (
     <article className="border-t border-outline-variant py-5 first:border-t-0 first:pt-0">
@@ -617,11 +626,18 @@ function EffectRow({
         className="mt-4 inline-flex h-8 items-center gap-2 rounded-[16px] border border-outline px-3 text-[12px] font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50"
       >
         {busy ? <span className="spinner" aria-hidden="true" /> : null}
-        {busy
-          ? "Applying…"
-          : run?.status === "completed"
-            ? "Apply again"
-            : definition.action}
+        {busy ? (
+          "Applying…"
+        ) : (
+          <>
+            <span>
+              {run?.status === "completed" ? "Apply again" : definition.action}
+            </span>
+            <span className="font-mono text-[11px] text-on-surface-variant">
+              · {credits} cr
+            </span>
+          </>
+        )}
       </button>
     </article>
   );
@@ -648,6 +664,7 @@ function DownloadLink({
 
 export default function Inspector({
   effects,
+  durationSeconds = null,
   applying,
   onApply,
   inputLabel,
@@ -755,7 +772,7 @@ export default function Inspector({
   );
 
   return (
-    <aside className="min-w-0 space-y-6 xl:h-full xl:min-h-0 xl:overflow-y-auto xl:overflow-x-hidden xl:overscroll-contain xl:pr-1">
+    <aside className="min-w-0 space-y-6 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overflow-x-hidden lg:overscroll-contain lg:pr-1">
       <section className="min-w-0 rounded-xl border border-outline-variant bg-surface-container p-5">
         <h2 className="text-[15px] font-medium text-on-surface">Inspector</h2>
         <p className="mt-1 text-[12px] leading-5 text-on-surface-variant">
@@ -770,8 +787,14 @@ export default function Inspector({
               {shortfall.available}.
             </p>
             <p className="mt-1 text-[12px] leading-5 text-on-error-container/80">
-              The original project is untouched. Top up, then apply the effect
-              again.
+              The original project is untouched.{" "}
+              <Link
+                to="/billing"
+                className="font-medium underline underline-offset-4 hover:text-on-error-container"
+              >
+                Top up credits
+              </Link>{" "}
+              and apply the effect again.
             </p>
           </div>
         ) : null}
@@ -840,6 +863,7 @@ export default function Inspector({
               <EffectRow
                 key={definition.name}
                 definition={definition}
+                durationSeconds={durationSeconds}
                 run={run}
                 busy={busy}
                 disabled={locked}

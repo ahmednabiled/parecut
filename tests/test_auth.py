@@ -9,7 +9,7 @@ async def test_register_creates_profile_bonus_and_cookie(client):
     assert response.status_code == 201
     body = response.json()
     assert body["user"]["email"] == "new@example.com"
-    assert body["profile"]["credit_balance_minutes"] == 30
+    assert body["profile"]["credit_balance_minutes"] == 100
     assert "parecut_session" in response.cookies
 
     me = await client.get("/api/auth/me")
@@ -52,7 +52,7 @@ async def test_signup_bonus_is_in_ledger(app, client):
 
     async with app.state.sessionmaker() as session:
         rows = (await session.exec(select(CreditLedger))).all()
-    assert [(row.reason, row.delta_minutes) for row in rows] == [("signup_bonus", Decimal("30"))]
+    assert [(row.reason, row.delta_minutes) for row in rows] == [("signup_bonus", Decimal("100"))]
 
 
 async def test_inactive_user_cannot_login_and_blank_name_rejected(app, client):

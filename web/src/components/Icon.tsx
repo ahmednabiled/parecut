@@ -5,6 +5,7 @@ import audioFile from "@material-symbols/svg-400/rounded/audio_file.svg";
 import check from "@material-symbols/svg-400/rounded/check.svg";
 import close from "@material-symbols/svg-400/rounded/close.svg";
 import contentCopy from "@material-symbols/svg-400/rounded/content_copy.svg";
+import creditCard from "@material-symbols/svg-400/rounded/credit_card.svg";
 import dashboard from "@material-symbols/svg-400/rounded/dashboard.svg";
 import deleteIcon from "@material-symbols/svg-400/rounded/delete.svg";
 import download from "@material-symbols/svg-400/rounded/download.svg";
@@ -37,6 +38,7 @@ const ICONS = {
   check,
   close,
   content_copy: contentCopy,
+  credit_card: creditCard,
   dashboard,
   delete: deleteIcon,
   download,

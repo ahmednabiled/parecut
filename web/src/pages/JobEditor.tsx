@@ -728,7 +728,7 @@ export default function JobEditor() {
   }
 
   return (
-    <div className="flex flex-col xl:h-full xl:min-h-0 xl:flex-1">
+    <div className="flex flex-col lg:h-full lg:min-h-0 lg:flex-1">
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-outline-variant pb-3">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
           {renaming ? (
@@ -882,8 +882,8 @@ export default function JobEditor() {
         </div>
       ) : null}
 
-      <div className="mt-4 grid min-h-0 min-w-0 gap-6 xl:flex-1 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,23rem)] xl:overflow-hidden">
-        <div className="flex min-h-0 min-w-0 flex-col gap-6 xl:grid xl:min-h-0 xl:grid-rows-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+      <div className="mt-4 grid min-h-0 min-w-0 gap-6 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_minmax(18.5rem,22rem)] lg:overflow-hidden xl:grid-cols-[minmax(0,1fr)_minmax(20rem,23rem)]">
+        <div className="flex min-h-0 min-w-0 flex-col gap-6 lg:grid lg:min-h-0 lg:grid-rows-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
           <Viewer
             cues={editedCues}
             currentTime={audio.currentTime}
@@ -919,6 +919,7 @@ export default function JobEditor() {
 
         <Inspector
           effects={effects}
+          durationSeconds={project.duration_seconds}
           applying={
             applyMutation.isPending
               ? (applyMutation.variables?.effect ?? null)

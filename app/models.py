@@ -20,7 +20,9 @@ class User(SQLModel, table=True):
 
     id: str = Field(default_factory=new_id, primary_key=True)
     email: str = Field(unique=True, index=True)
-    hashed_password: str
+    hashed_password: str | None = None
+    oauth_provider: str | None = Field(default=None, index=True)
+    oauth_sub: str | None = Field(default=None, index=True)
     full_name: str
     avatar_url: str | None = None
     is_active: bool = True

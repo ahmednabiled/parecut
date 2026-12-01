@@ -35,12 +35,17 @@ class Settings(BaseSettings):
     runpod_request_timeout_seconds: float = 30.0
     session_cookie: str = "parecut_session"
     session_ttl_days: int = 7
-    signup_bonus_minutes: Decimal = Decimal("30")
+    signup_bonus_minutes: Decimal = Decimal("100")
     max_upload_bytes: int = 2_147_483_648
     upload_url_ttl_seconds: int = 900
     download_url_ttl_seconds: int = 900
     mock_stage_delay_ms: int = 1500
-    seed_demo: bool = True
+    seed_demo: bool | None = None
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    password_reset_ttl_minutes: int = 30
+    resend_api_key: str | None = None
+    email_from: str = "Parecut <no-reply@parecut.app>"
     orphan_upload_ttl_seconds: int = 86_400
     orphan_upload_cleanup_interval_seconds: int = 3_600
     rate_limit_enabled: bool | None = None
@@ -55,6 +60,14 @@ class Settings(BaseSettings):
         env_prefix="PARECUT_",
         extra="ignore",
     )
+
+    def is_seed_demo_enabled(self) -> bool:
+        if self.seed_demo is not None:
+            return self.seed_demo
+        return self.app_env != "prod"
+
+    def is_google_oauth_enabled(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret)
 
     def is_rate_limit_enabled(self) -> bool:
         if self.rate_limit_enabled is not None:

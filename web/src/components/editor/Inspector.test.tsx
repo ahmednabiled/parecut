@@ -1,27 +1,37 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_STUDIO } from "../../lib/effects";
 import Inspector from "./Inspector";
 
-function renderInspector(onApply = vi.fn()) {
+function renderInspector(
+  onApply = vi.fn(),
+  options?: {
+    durationSeconds?: number | null;
+    shortfall?: { required: number; available: number } | null;
+  },
+) {
   render(
-    <Inspector
-      effects={[]}
-      applying={null}
-      onApply={onApply}
-      inputLabel="Original audio"
-      error={null}
-      shortfall={null}
-      transcriptJob={null}
-      speakerJob={null}
-      onSpeakerUpdated={() => {}}
-      defaultMix={0.8}
-      defaultStudio={DEFAULT_STUDIO}
-      defaultLanguages={["en"]}
-      defaultAudioFormat="mp3"
-      defaultDialect="auto"
-    />,
+    <MemoryRouter>
+      <Inspector
+        effects={[]}
+        durationSeconds={options?.durationSeconds ?? 60}
+        applying={null}
+        onApply={onApply}
+        inputLabel="Original audio"
+        error={null}
+        shortfall={options?.shortfall ?? null}
+        transcriptJob={null}
+        speakerJob={null}
+        onSpeakerUpdated={() => {}}
+        defaultMix={0.8}
+        defaultStudio={DEFAULT_STUDIO}
+        defaultLanguages={["en"]}
+        defaultAudioFormat="mp3"
+        defaultDialect="auto"
+      />
+    </MemoryRouter>,
   );
   return onApply;
 }
@@ -39,16 +49,22 @@ describe("Inspector audio output", () => {
     const user = userEvent.setup();
 
     await user.click(screen.getByRole("button", { name: "Lossless (WAV)" }));
-    await user.click(screen.getByRole("button", { name: "Apply enhancement" }));
+    await user.click(
+      screen.getByRole("button", { name: /apply enhancement.*4 cr/i }),
+    );
 
     const args = onApply.mock.calls[0];
     expect(args[0]).toBe("enhance");
     expect(args[4]).toBe("wav");
   });
 
-  it("toggles transcription languages with pressed buttons", async () => {
-    const onApply = renderInspector();
+  it("toggles transcription languages and updates credit cost", async () => {
+    const onApply = renderInspector(vi.fn(), { durationSeconds: 120 });
     const user = userEvent.setup();
+
+    expect(
+      screen.getByRole("button", { name: /transcribe.*4 cr/i }),
+    ).toBeInTheDocument();
 
     const arabic = screen.getByRole("button", { name: "Arabic" });
     expect(arabic).toHaveAttribute("aria-pressed", "false");
@@ -56,7 +72,9 @@ describe("Inspector audio output", () => {
     await user.click(arabic);
     expect(arabic).toHaveAttribute("aria-pressed", "true");
 
-    await user.click(screen.getByRole("button", { name: "Transcribe" }));
+    await user.click(
+      screen.getByRole("button", { name: /transcribe.*6 cr/i }),
+    );
 
     const args = onApply.mock.calls[0];
     expect(args[0]).toBe("transcribe");
@@ -74,7 +92,9 @@ describe("Inspector audio output", () => {
     await user.click(egyptian);
     expect(egyptian).toHaveAttribute("aria-pressed", "true");
 
-    await user.click(screen.getByRole("button", { name: "Transcribe" }));
+    await user.click(
+      screen.getByRole("button", { name: /transcribe.*3 cr/i }),
+    );
 
     const args = onApply.mock.calls[0];
     expect(args[0]).toBe("transcribe");
@@ -158,22 +178,24 @@ describe("Inspector audio output", () => {
     };
 
     render(
-      <Inspector
-        effects={[]}
-        applying={null}
-        onApply={vi.fn()}
-        inputLabel="Original audio"
-        error={null}
-        shortfall={null}
-        transcriptJob={transcriptJob}
-        speakerJob={null}
-        onSpeakerUpdated={() => {}}
-        defaultMix={0.8}
-        defaultStudio={DEFAULT_STUDIO}
-        defaultLanguages={["en"]}
-        defaultAudioFormat="mp3"
-        defaultDialect="auto"
-      />,
+      <MemoryRouter>
+        <Inspector
+          effects={[]}
+          applying={null}
+          onApply={vi.fn()}
+          inputLabel="Original audio"
+          error={null}
+          shortfall={null}
+          transcriptJob={transcriptJob}
+          speakerJob={null}
+          onSpeakerUpdated={() => {}}
+          defaultMix={0.8}
+          defaultStudio={DEFAULT_STUDIO}
+          defaultLanguages={["en"]}
+          defaultAudioFormat="mp3"
+          defaultDialect="auto"
+        />
+      </MemoryRouter>,
     );
 
     expect(screen.getByRole("link", { name: "SRT" })).toHaveAttribute(
@@ -194,7 +216,9 @@ describe("Inspector audio output", () => {
     await user.click(heavyEcho);
     expect(heavyEcho).toHaveAttribute("aria-pressed", "true");
 
-    await user.click(screen.getByRole("button", { name: "Apply enhancement" }));
+    await user.click(
+      screen.getByRole("button", { name: /apply enhancement.*4 cr/i }),
+    );
 
     const args = onApply.mock.calls[0];
     expect(args[0]).toBe("enhance");
@@ -209,7 +233,7 @@ describe("Inspector audio output", () => {
     expect(args[6]).toBe(true);
   });
 
-  it("sends dereverb=false when room echo removal is unchecked", async () => {
+  it("reduces enhance credit cost when room echo removal is unchecked", async () => {
     const onApply = renderInspector();
     const user = userEvent.setup();
 
@@ -220,10 +244,21 @@ describe("Inspector audio output", () => {
     await user.click(checkbox);
     expect(checkbox).not.toBeChecked();
 
-    await user.click(screen.getByRole("button", { name: "Apply enhancement" }));
+    await user.click(
+      screen.getByRole("button", { name: /apply enhancement.*3 cr/i }),
+    );
 
     const args = onApply.mock.calls[0];
     expect(args[0]).toBe("enhance");
     expect(args[6]).toBe(false);
+  });
+
+  it("links to billing when credits are insufficient", () => {
+    renderInspector(vi.fn(), {
+      shortfall: { required: 4, available: 1 },
+    });
+    expect(
+      screen.getByRole("link", { name: /top up credits/i }),
+    ).toHaveAttribute("href", "/billing");
   });
 });

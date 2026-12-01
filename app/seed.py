@@ -12,7 +12,7 @@ from app.config import Settings
 from app.demo_data import demo_transcript
 from app.models import CreditLedger, Job, JobArtifact, User, UserProfile, utcnow
 from app.security import hash_password
-from app.services.credits import add_ledger_entry, reserve_minutes
+from app.services.credits import add_ledger_entry, refund_amount_for_job
 from app.services.pipeline import AUDIO_ARTIFACTS
 from app.services.roughcut import write_before_artifacts, write_cut_outputs
 from app.services.stages import STAGE_ORDER
@@ -21,7 +21,7 @@ from parecut_engine.schemas import PipelineConfig
 
 DEMO_EMAIL = "demo@parecut.app"
 DEMO_PASSWORD = "parecut-demo"
-DEMO_CREDIT_MINUTES = Decimal("300")
+DEMO_CREDIT_MINUTES = Decimal("1000")
 DEMO_JOB_ID = "00000000-0000-4000-8000-000000000001"
 DEMO_SOURCE_KEY = "demo/demo_interview.wav"
 
@@ -171,7 +171,7 @@ async def reconcile_orphan_jobs(
                     await add_ledger_entry(
                         session,
                         profile,
-                        delta=reserve_minutes(job.duration_seconds),
+                        delta=await refund_amount_for_job(session, job),
                         reason="job_refund",
                         job_id=job.id,
                     )

@@ -220,7 +220,7 @@ async def test_effect_run_requires_credits_and_project_parent(app, client):
         json={"effect": "separate_music"},
     )
     assert response.status_code == 402
-    assert response.json()["required_minutes"] == 1.0
+    assert response.json()["required_minutes"] == 2.0
     assert response.json()["available_minutes"] == 0.5
 
 

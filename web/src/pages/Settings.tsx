@@ -29,6 +29,13 @@ export default function Settings() {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordNotice, setPasswordNotice] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [savingPassword, setSavingPassword] = useState(false);
+
   const saved = profileQuery.data;
   const current: SettingsDraft = draft ?? {
     fullName: saved?.user.full_name ?? "",
@@ -91,6 +98,46 @@ export default function Settings() {
       );
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function savePassword(event: FormEvent) {
+    event.preventDefault();
+    if (!currentPassword) {
+      setPasswordError("Enter your current password.");
+      return;
+    }
+    if (newPassword.length < 8) {
+      setPasswordError("New password must be at least 8 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError("New passwords do not match.");
+      return;
+    }
+    setSavingPassword(true);
+    setPasswordNotice(null);
+    setPasswordError(null);
+    try {
+      await apiFetch<void>("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setPasswordNotice("Password updated.");
+    } catch (err) {
+      setPasswordError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not update your password. Try again.",
+      );
+    } finally {
+      setSavingPassword(false);
     }
   }
 
@@ -258,6 +305,103 @@ export default function Settings() {
           </div>
         </form>
       )}
+
+      {saved && saved.user.has_password !== false ? (
+        <form onSubmit={savePassword} className="mt-10">
+          <div className="rounded-xl border border-outline-variant bg-surface-container p-6">
+            <h2 className="text-[15px] font-medium text-on-surface">
+              Change password
+            </h2>
+            <p className="mt-1 text-[13px] text-on-surface-variant">
+              Choose a new password of at least 8 characters.
+            </p>
+
+            <div className="mt-5 space-y-4">
+              <div>
+                <label htmlFor="current-password" className={labelClass}>
+                  Current password
+                </label>
+                <input
+                  id="current-password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  disabled={savingPassword}
+                  onChange={(event) => {
+                    setCurrentPassword(event.target.value);
+                    setPasswordNotice(null);
+                    setPasswordError(null);
+                  }}
+                  className={fieldClass}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="next-password" className={labelClass}>
+                  New password
+                </label>
+                <input
+                  id="next-password"
+                  type="password"
+                  autoComplete="new-password"
+                  value={newPassword}
+                  disabled={savingPassword}
+                  onChange={(event) => {
+                    setNewPassword(event.target.value);
+                    setPasswordNotice(null);
+                    setPasswordError(null);
+                  }}
+                  className={fieldClass}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="confirm-next-password" className={labelClass}>
+                  Confirm new password
+                </label>
+                <input
+                  id="confirm-next-password"
+                  type="password"
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  disabled={savingPassword}
+                  onChange={(event) => {
+                    setConfirmPassword(event.target.value);
+                    setPasswordNotice(null);
+                    setPasswordError(null);
+                  }}
+                  className={fieldClass}
+                />
+              </div>
+            </div>
+
+            {passwordNotice ? (
+              <p
+                role="status"
+                className="mt-4 rounded-lg bg-surface-container-high px-4 py-3 text-sm text-on-surface"
+              >
+                {passwordNotice}
+              </p>
+            ) : null}
+            {passwordError ? (
+              <p
+                role="alert"
+                className="mt-4 rounded-lg border border-error/25 bg-error-container px-4 py-3 text-sm text-on-error-container"
+              >
+                {passwordError}
+              </p>
+            ) : null}
+
+            <button
+              type="submit"
+              disabled={savingPassword}
+              className="mt-5 h-10 rounded-[20px] border border-outline px-5 text-sm font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {savingPassword ? "Updating…" : "Update password"}
+            </button>
+          </div>
+        </form>
+      ) : null}
     </div>
   );
 }

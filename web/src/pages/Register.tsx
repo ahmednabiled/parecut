@@ -1,8 +1,8 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
-import type { SessionUser } from "../api/types";
+import type { AuthConfig, SessionUser } from "../api/types";
 import AuthLayout from "../components/AuthLayout";
 import Icon from "../components/Icon";
 
@@ -15,6 +15,15 @@ export default function Register() {
   const [pending, setPending] = useState(false);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+
+  const authConfigQuery = useQuery<AuthConfig>({
+    queryKey: ["auth-config"],
+    queryFn: () => apiFetch<AuthConfig>("/api/auth/config"),
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const googleEnabled = authConfigQuery.data?.google_enabled ?? false;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -56,8 +65,24 @@ export default function Register() {
   return (
     <AuthLayout
       title="Create your workspace"
-      subtitle="Thirty minutes of processing are included. No card required."
+      subtitle="100 free credits included. No card required."
     >
+      {googleEnabled ? (
+        <div className="mb-6">
+          <a
+            href="/api/auth/google/start"
+            className="inline-flex h-11 w-full items-center justify-center rounded-[20px] border border-outline px-6 text-sm font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high"
+          >
+            Continue with Google
+          </a>
+          <div className="mt-6 flex items-center gap-3">
+            <span className="h-px flex-1 bg-outline-variant" />
+            <span className="text-[12px] text-on-surface-variant">or</span>
+            <span className="h-px flex-1 bg-outline-variant" />
+          </div>
+        </div>
+      ) : null}
+
       <form onSubmit={submit} className="space-y-5" noValidate>
         <div>
           <label

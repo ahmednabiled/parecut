@@ -21,7 +21,46 @@ class UserRead(BaseModel):
     email: str
     full_name: str
     avatar_url: str | None = None
+    has_password: bool = True
+    oauth_provider: str | None = None
     created_at: datetime
+
+
+class AuthConfigResponse(BaseModel):
+    demo_enabled: bool
+    google_enabled: bool
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=2048)
+    new_password: str = Field(min_length=8, max_length=256)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=256)
+
+
+class TopUpPackRead(BaseModel):
+    id: str
+    label: str
+    price_usd: int
+    credits: int
+    bonus_percent: int
+
+
+class CheckoutRequest(BaseModel):
+    pack_id: str = Field(min_length=1, max_length=64)
+
+
+class CheckoutResponse(BaseModel):
+    status: str
+    pack_id: str
+    message: str
 
 
 class ProfileRead(BaseModel):
@@ -178,6 +217,8 @@ def to_user_read(user) -> UserRead:
         email=user.email,
         full_name=user.full_name,
         avatar_url=user.avatar_url,
+        has_password=bool(user.hashed_password),
+        oauth_provider=user.oauth_provider,
         created_at=user.created_at,
     )
 

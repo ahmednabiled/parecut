@@ -6,6 +6,7 @@ import type { Job, PresignResponse, ProfileResponse } from "../api/types";
 import Dropzone from "../components/Dropzone";
 import Panel from "../components/Panel";
 import { readAudioDuration, validateUploadFile } from "../lib/audio";
+import { formatCredits } from "../lib/credits";
 
 const FPS_OPTIONS = ["24", "25", "29.97", "30", "50", "60"];
 
@@ -283,18 +284,18 @@ export default function NewJob() {
             <dl className="space-y-3 text-[13px]">
               <div className="flex items-baseline justify-between gap-4">
                 <dt className="text-on-surface-variant">Credits used now</dt>
-                <dd className="font-mono text-on-surface">0 min</dd>
+                <dd className="font-mono text-on-surface">0 cr</dd>
               </div>
               <div className="flex items-baseline justify-between gap-4 border-t border-outline-variant pt-3">
                 <dt className="text-on-surface-variant">Available</dt>
                 <dd className="font-mono text-on-surface">
-                  {balance.toFixed(1)} min
+                  {formatCredits(balance)} cr
                 </dd>
               </div>
             </dl>
 
             <p className="mt-4 text-[12px] leading-5 text-on-surface-variant">
-              Effects reserve minutes when they start and refund them if they
+              Effects reserve credits when they start and refund them if they
               fail. You choose each effect in the editor.
             </p>
 

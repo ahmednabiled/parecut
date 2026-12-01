@@ -198,7 +198,7 @@ async def test_runner_marks_failed_jobs_and_refunds(app, client):
                 select(CreditLedger).where(CreditLedger.reason == "job_refund")
             )
         ).one()
-        assert refund.delta_minutes == Decimal("1")
+        assert refund.delta_minutes == Decimal("11")
 
 
 async def test_runner_publishes_stage_progress(app, client):

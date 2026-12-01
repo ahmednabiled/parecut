@@ -4,11 +4,13 @@ import { NavLink, Outlet, useMatch, useNavigate } from "react-router-dom";
 import { apiFetch } from "../api/client";
 import type { ProfileResponse } from "../api/types";
 import { useAuth } from "../auth/AuthProvider";
+import { formatCredits } from "../lib/credits";
 import Icon, { type IconName } from "./Icon";
 
 const NAV: { to: string; label: string; icon: IconName; end: boolean }[] = [
   { to: "/", label: "Dashboard", icon: "dashboard", end: true },
   { to: "/new", label: "New project", icon: "add", end: false },
+  { to: "/billing", label: "Credits", icon: "credit_card", end: false },
   { to: "/settings", label: "Settings", icon: "settings", end: false },
 ];
 
@@ -52,7 +54,7 @@ export default function AppShell() {
 
   useEffect(() => {
     if (!editor) return;
-    const media = window.matchMedia("(min-width: 1280px)");
+    const media = window.matchMedia("(min-width: 1024px)");
     const apply = () => {
       document.documentElement.style.overflow = media.matches
         ? "hidden"
@@ -106,7 +108,7 @@ export default function AppShell() {
   return (
     <div
       className={`flex bg-surface text-on-surface ${
-        editor ? "xl:h-screen xl:overflow-hidden" : "min-h-screen"
+        editor ? "min-h-screen lg:h-screen lg:overflow-hidden" : "min-h-screen"
       }`}
     >
       {sidebarOpen ? (
@@ -121,10 +123,10 @@ export default function AppShell() {
       <aside
         aria-hidden={!sidebarOpen}
         inert={!sidebarOpen}
-        className={`fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col overflow-hidden border-r border-outline-variant bg-surface-container-low px-3 py-5 transition-transform duration-200 ease-standard lg:static lg:z-auto lg:translate-x-0 lg:transition-[width] ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col border-r border-outline-variant bg-surface-container-low px-3 py-5 transition-transform duration-200 ease-standard lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:translate-x-0 lg:transition-[width] ${
           sidebarOpen
-            ? "translate-x-0 lg:w-60"
-            : "-translate-x-full lg:w-0 lg:border-r-0 lg:px-0"
+            ? "translate-x-0 overflow-y-auto lg:w-60"
+            : "-translate-x-full overflow-hidden lg:w-0 lg:border-r-0 lg:px-0"
         }`}
       >
         <div className="flex items-center justify-between gap-2 px-2 py-1">
@@ -167,18 +169,27 @@ export default function AppShell() {
         </nav>
 
         <div className="mt-auto space-y-4">
-          <div className="rounded-xl border border-outline-variant bg-surface-container p-4">
-            <div className="flex items-center gap-2 text-[13px] text-on-surface-variant">
-              <NavIcon name="graphic_eq" />
-              Processing credits
+          <NavLink
+            to="/billing"
+            onClick={closeOnMobile}
+            className="block rounded-xl border border-outline-variant bg-surface-container p-4 transition-colors duration-150 ease-standard hover:bg-surface-container-high"
+          >
+            <div className="flex items-center justify-between gap-2 text-[13px] text-on-surface-variant">
+              <span className="flex items-center gap-2">
+                <NavIcon name="graphic_eq" />
+                Processing credits
+              </span>
+              <span className="text-[11px] underline decoration-outline-variant underline-offset-4">
+                Top up
+              </span>
             </div>
             <p className="mt-2 font-mono text-2xl font-medium tracking-tight text-on-surface">
-              {balance.toFixed(1)}
+              {formatCredits(balance)}
               <span className="ml-2 font-sans text-xs font-normal tracking-normal text-on-surface-variant">
-                minutes
+                credits
               </span>
             </p>
-          </div>
+          </NavLink>
 
           <div className="flex items-center gap-3 border-t border-outline-variant px-1 pt-4">
             <div className="grid size-8 shrink-0 place-items-center rounded-full bg-surface-container-highest text-[12px] font-medium text-on-surface">
@@ -213,7 +224,11 @@ export default function AppShell() {
         </button>
       ) : null}
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div
+        className={`flex min-h-0 min-w-0 flex-1 flex-col ${
+          editor ? "lg:overflow-hidden" : ""
+        }`}
+      >
         <header className="flex items-center justify-between border-b border-outline-variant px-5 py-4 lg:hidden">
           <div className="flex items-center gap-3">
             <button
@@ -231,9 +246,12 @@ export default function AppShell() {
             />
           </div>
           <div className="flex items-center gap-2">
-            <span className="font-mono text-[12px] text-on-surface-variant">
-              {balance.toFixed(1)} min
-            </span>
+            <NavLink
+              to="/billing"
+              className="font-mono text-[12px] text-on-surface-variant hover:text-on-surface"
+            >
+              {formatCredits(balance)} cr
+            </NavLink>
             <button
               type="button"
               onClick={signOut}
@@ -248,14 +266,14 @@ export default function AppShell() {
         <main
           className={
             editor
-              ? "min-w-0 flex-1 px-5 py-8 sm:px-8 lg:px-10 xl:flex xl:min-h-0 xl:flex-col xl:overflow-hidden xl:py-4"
+              ? "min-w-0 flex-1 px-5 py-8 sm:px-8 lg:flex lg:min-h-0 lg:flex-col lg:overflow-hidden lg:px-10 lg:py-4"
               : "min-w-0 flex-1 px-5 py-8 sm:px-8 lg:px-10"
           }
         >
           <div
             className={
               editor
-                ? "mx-auto w-full min-w-0 max-w-[1600px] xl:flex xl:min-h-0 xl:flex-1 xl:flex-col"
+                ? "mx-auto w-full min-w-0 max-w-[1600px] lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
                 : "mx-auto max-w-6xl"
             }
           >

@@ -90,7 +90,7 @@ async def test_atomic_credit_reservation_prevents_double_spend(app, client):
 
     async with app.state.sessionmaker() as session:
         profile = (await session.exec(select(UserProfile))).one()
-        profile.credit_balance_minutes = Decimal("1")
+        profile.credit_balance_minutes = Decimal("11")
         session.add(profile)
         await session.commit()
 

@@ -8,7 +8,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.config import Settings
 from app.models import Job, JobArtifact, User, UserProfile, utcnow
 from app.schemas import EffectCreate, EffectName, JobCreate
-from app.services.credits import add_ledger_entry, reserve_credits, reserve_minutes
+from app.services.credits import (
+    add_ledger_entry,
+    calculate_job_credits,
+    reserve_credits,
+)
 from app.services.pipeline import AUDIO_ARTIFACT_KINDS
 from app.services.stages import initial_stage_states
 from app.storage import ObjectStorage
@@ -131,7 +135,7 @@ async def create_job(
         await session.commit()
         return job
 
-    minutes = reserve_minutes(duration)
+    minutes = calculate_job_credits(duration, data.pipeline)
 
     job = Job(
         user_id=user.id,
@@ -190,8 +194,6 @@ async def create_effect_run(
     runner,
     data: EffectCreate,
 ) -> Job:
-    minutes = reserve_minutes(parent.duration_seconds)
-
     config = effect_config(
         data.effect,
         data.enhance_mix,
@@ -201,6 +203,7 @@ async def create_effect_run(
         data.audio_format,
         data.dereverb,
     )
+    minutes = calculate_job_credits(parent.duration_seconds, config)
 
     source_key = parent.source_r2_key
     source_filename = parent.source_filename

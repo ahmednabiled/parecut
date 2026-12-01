@@ -15,7 +15,28 @@ export interface UserRead {
   email: string;
   full_name: string;
   avatar_url: string | null;
+  has_password?: boolean;
+  oauth_provider?: string | null;
   created_at: string;
+}
+
+export interface AuthConfig {
+  demo_enabled: boolean;
+  google_enabled: boolean;
+}
+
+export interface TopUpPack {
+  id: string;
+  label: string;
+  price_usd: number;
+  credits: number;
+  bonus_percent: number;
+}
+
+export interface CheckoutResponse {
+  status: string;
+  pack_id: string;
+  message: string;
 }
 
 export interface ProfileRead {
