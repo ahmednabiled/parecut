@@ -231,6 +231,7 @@ export function useTimelineAudio(
       }
       const gain = gainsRef.current.get(id);
       if (gain) gain.gain.value = mutedRef.current[id] ? 0 : 1;
+      // oxlint-disable-next-line react/immutability
       element.muted = false;
       element.volume = 1;
     }
@@ -362,10 +363,12 @@ export function useTimelineAudio(
 
   useEffect(() => {
     for (const [id, gain] of gainsRef.current) {
+      // oxlint-disable-next-line react/immutability
       gain.gain.value = muted[id] ? 0 : 1;
     }
     if (!contextRef.current) {
       for (const [id, element] of elements.current) {
+        // oxlint-disable-next-line react/immutability
         element.muted = muted[id] ?? false;
       }
     }

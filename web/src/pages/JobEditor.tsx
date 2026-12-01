@@ -956,7 +956,7 @@ export default function JobEditor() {
             key={track.id}
             ref={audio.registerTrack(track.id)}
             src={track.src}
-            preload="metadata"
+            preload={mutedTracks[track.id] ? "none" : "metadata"}
           />
         ))}
       </div>

@@ -6,6 +6,7 @@ import os
 import subprocess
 import tempfile
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -1463,7 +1464,7 @@ def _run_handler(
             _progress(job, "separate_speakers", 100)
 
         outputs = data["outputs"]
-        artifacts: list[dict[str, Any]] = []
+        pending_uploads: list[tuple[dict[str, Any], bytes, str, dict[str, Any]]] = []
         for artifact in data["expected_artifacts"]:
             content = _artifact_content(
                 artifact,
@@ -1489,22 +1490,41 @@ def _run_handler(
                 )
             mime = MIME_TYPES.get(artifact["format"], "application/octet-stream")
             logger.info("uploading %s (%d bytes)", artifact["key"], len(content))
-            _upload(client, outputs[artifact["key"]], content, mime)
-            artifacts.append(
-                {
-                    "key": artifact["key"],
-                    "kind": artifact["kind"],
-                    "label": _artifact_label(
-                        artifact,
-                        studio=(
-                            config.enhance and config.studio_chain.enabled
+            pending_uploads.append(
+                (
+                    artifact,
+                    content,
+                    mime,
+                    {
+                        "key": artifact["key"],
+                        "kind": artifact["kind"],
+                        "label": _artifact_label(
+                            artifact,
+                            studio=(
+                                config.enhance and config.studio_chain.enabled
+                            ),
+                            speaker=speaker_labels.get(artifact["key"]),
                         ),
-                        speaker=speaker_labels.get(artifact["key"]),
-                    ),
-                    "format": artifact["format"],
-                    "size_bytes": len(content),
-                }
+                        "format": artifact["format"],
+                        "size_bytes": len(content),
+                    },
+                )
             )
+
+        def _upload_item(
+            item: tuple[dict[str, Any], bytes, str, dict[str, Any]],
+        ) -> dict[str, Any]:
+            artifact, content, mime, record = item
+            _upload(client, outputs[artifact["key"]], content, mime)
+            return record
+
+        if pending_uploads:
+            with ThreadPoolExecutor(
+                max_workers=min(4, len(pending_uploads))
+            ) as pool:
+                artifacts = list(pool.map(_upload_item, pending_uploads))
+        else:
+            artifacts = []
 
     stages = {
         stage: {"status": "completed", "percent": 100}

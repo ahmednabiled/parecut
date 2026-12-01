@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useAuth } from "../auth/AuthProvider";
+import { useAuth } from "../auth/useAuth";
 import Icon from "../components/Icon";
 
 type FlowBranch = "all" | "restore" | "separate" | "cut";
@@ -15,10 +15,10 @@ const PIPELINE_STAGES = [
   },
   {
     step: "02",
-    name: "Studio enhancement",
-    engine: "Resemble Enhance + Studio chain",
+    name: "De-Reverb & studio enhance",
+    engine: "UVR + Resemble + 8-stage chain",
     detail:
-      "Restores 44.1 kHz bandwidth and body with wet/dry mix control, followed by configurable high-pass, EQ, de-esser, compressor, limiter, and loudness normalization.",
+      "Strips room echo with UVR De-Reverb, restores 44.1 kHz bandwidth with wet/dry mix and presets, and finishes with HPF, downward expander, EQ, de-esser, compressor, limiter, and -16 LUFS loudnorm.",
   },
   {
     step: "03",
@@ -30,46 +30,46 @@ const PIPELINE_STAGES = [
   {
     step: "04",
     name: "Mixed-language transcription",
-    engine: "WhisperX large-v3-turbo + Nemotron-3",
+    engine: "WhisperX + Arabic dialect + Nemotron-3",
     detail:
-      "Produces word-level aligned transcripts and speaker attribution across English, Arabic, or multi-pass merged sessions.",
+      "Produces word-level aligned transcripts across English and 6 Arabic dialects (plus Auto), merged by script and confidence with speaker attribution.",
   },
   {
     step: "05",
-    name: "Deterministic rough cut",
+    name: "Rough-cut preparation",
     engine: "ROUGH-CUT.md + SRT / VTT",
     detail:
-      "Detects false starts and same-speaker retakes, filters off-camera feeders by role, and snaps keep/remove ranges to your project frame rate.",
+      "Detects false starts and same-speaker retakes, filters off-camera feeders by role, and exports frame-accurate timecodes plus before/after cut transcripts.",
   },
 ];
 
 const DELIVERABLES = [
   {
-    artifact: "enhanced.wav",
-    spec: "44.1 kHz WAV",
-    description: "Restored, noise-reduced, and studio-finished dialogue master.",
+    artifact: "enhanced.mp3 / .wav",
+    spec: "192 kbps MP3 or 48 kHz WAV",
+    description: "Restored, dereverbed, noise-reduced, and studio-finished dialogue master.",
   },
   {
-    artifact: "dialogue.wav / music.wav",
+    artifact: "dialogue / music",
     spec: "Separated stems",
     description: "Isolated speech and music tracks for independent NLE mixing.",
   },
   {
-    artifact: "speaker_*.wav",
+    artifact: "speaker_*.mp3 / .wav",
     spec: "Gated stems",
     description: "Per-speaker tracks derived from diarization speaker turns.",
   },
   {
     artifact: "ROUGH-CUT.md",
-    spec: "Frame-snapped spec",
+    spec: "Frame-accurate table",
     description:
-      "Structured keep and remove timecode ranges for DaVinci Resolve or Premiere.",
+      "Structured detailed transcription with SMPTE timecodes, frame ranges, and speaker attribution.",
   },
   {
     artifact: "captions.srt / raw.vtt",
     spec: "Word-chunked captions",
     description:
-      "Editable client-side caption cues exported directly from the viewer.",
+      "Track-scoped inline caption editing with corrected SRT export directly from the viewer.",
   },
 ];
 
@@ -436,12 +436,33 @@ function SignalFlowMap() {
 
 const STACK_ITEMS: Array<{ label: string; mono?: boolean }> = [
   { label: "WAV · MP4 · MOV", mono: true },
+  { label: "DeepFilterNet3" },
+  { label: "UVR De-Reverb" },
+  { label: "Resemble Enhance" },
   { label: "Demucs" },
   { label: "WhisperX" },
+  { label: "Nemotron-3" },
   { label: "SRT · VTT", mono: true },
   { label: "DaVinci Resolve" },
   { label: "Premiere Pro" },
   { label: "ROUGH-CUT.md", mono: true },
+];
+
+const LANDING_PACKS = [
+  { price: "$2", credits: "400 cr", bonus: null },
+  { price: "$5", credits: "1,000 cr", bonus: null },
+  { price: "$10", credits: "2,100 cr", bonus: "+5%" },
+  { price: "$25", credits: "5,500 cr", bonus: "+10%" },
+  { price: "$50", credits: "11,500 cr", bonus: "+15%" },
+  { price: "$100", credits: "24,000 cr", bonus: "+20%" },
+];
+
+const LANDING_RATES = [
+  { name: "Noise reduction", rate: "1 cr / min" },
+  { name: "Music separation", rate: "2 cr / min" },
+  { name: "Speaker separation", rate: "2 cr / min" },
+  { name: "Transcribe & rough cut", rate: "2–3 cr / min" },
+  { name: "Enhance (De-Reverb + Studio)", rate: "3–4 cr / min" },
 ];
 
 export default function Landing() {
@@ -486,10 +507,10 @@ export default function Landing() {
               Pipeline
             </a>
             <a
-              href="#deliverables"
+              href="#pricing"
               className="rounded-full px-3.5 py-1.5 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
             >
-              Deliverables
+              Pricing
             </a>
           </nav>
 
@@ -538,6 +559,10 @@ export default function Landing() {
           />
 
           <div className="relative mx-auto max-w-3xl text-center">
+            <p className="mb-6 inline-flex items-center gap-2 rounded-full border border-outline-variant bg-surface-container-low px-3.5 py-1 font-mono text-[11px] text-on-surface-variant">
+              <span className="size-1.5 rounded-full bg-on-surface" />
+              UVR De-Reverb · Resemble · Demucs · WhisperX · Nemotron-3
+            </p>
             <h1 className="text-[42px] font-semibold leading-[1.06] tracking-[-0.03em] sm:text-[60px]">
               Raw audio in.
               <br />
@@ -659,29 +684,28 @@ export default function Landing() {
             </div>
 
             <div className="mt-10 grid gap-4 lg:grid-cols-12">
-              <div className="rounded-2xl border border-outline-variant bg-surface-container p-7 lg:col-span-7">
+              <div className="rounded-2xl border border-outline-variant bg-surface-container p-7 transition-colors duration-150 ease-standard hover:border-outline/60 lg:col-span-7">
                 <div className="flex items-center justify-between gap-2">
                   <p className="font-mono text-[12px] text-on-surface-variant">
-                    01 · Restoration & stems
+                    01 · Restoration &amp; stems
                   </p>
                   <span className="rounded-lg border border-outline-variant px-2 py-0.5 font-mono text-[11px] text-on-surface-variant">
-                    44.1 kHz WAV
+                    MP3 · 48 kHz WAV
                   </span>
                 </div>
                 <h3 className="mt-4 text-[20px] font-medium tracking-[-0.01em]">
-                  Strip room noise, isolate dialogue, and keep music separate.
+                  Strip room noise and echo, isolate dialogue, and keep music separate.
                 </h3>
                 <p className="mt-3 max-w-[52ch] text-[14px] leading-6 text-on-surface-variant">
-                  Run DeepFilterNet3, Resemble Enhance with a 7-stage studio
-                  chain, and Demucs separation as independent non-destructive
-                  tracks.
+                  Run DeepFilterNet3, UVR De-Reverb, Resemble Enhance with studio
+                  presets, and Demucs separation as independent non-destructive tracks.
                 </p>
                 <div className="mt-5 flex flex-wrap gap-2 font-mono text-[11px] text-on-surface-variant">
                   <span className="rounded border border-outline-variant bg-surface-container-lowest px-2.5 py-1">
-                    High-pass 80 Hz
+                    UVR De-Reverb
                   </span>
                   <span className="rounded border border-outline-variant bg-surface-container-lowest px-2.5 py-1">
-                    De-esser & Compressor
+                    Expander &amp; De-esser
                   </span>
                   <span className="rounded border border-outline-variant bg-surface-container-lowest px-2.5 py-1">
                     -16 LUFS target
@@ -689,7 +713,7 @@ export default function Landing() {
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-outline-variant bg-surface-container-low p-7 lg:col-span-5">
+              <div className="rounded-2xl border border-outline-variant bg-surface-container-low p-7 transition-colors duration-150 ease-standard hover:border-outline/60 lg:col-span-5">
                 <div className="flex items-center justify-between gap-2">
                   <p className="font-mono text-[12px] text-on-surface-variant">
                     02 · Cut preparation
@@ -710,31 +734,31 @@ export default function Landing() {
                 </p>
               </div>
 
-              <div className="rounded-2xl border border-outline-variant bg-surface-container-low p-7 lg:col-span-5">
+              <div className="rounded-2xl border border-outline-variant bg-surface-container-low p-7 transition-colors duration-150 ease-standard hover:border-outline/60 lg:col-span-5">
                 <div className="flex items-center justify-between gap-2">
                   <p className="font-mono text-[12px] text-on-surface-variant">
                     03 · Mixed-language ASR
                   </p>
                   <span className="rounded-lg border border-outline-variant px-2 py-0.5 font-mono text-[11px] text-on-surface-variant">
-                    EN · AR
+                    EN · 6 AR dialects
                   </span>
                 </div>
                 <h3 className="mt-4 text-[20px] font-medium tracking-[-0.01em]">
                   Word-level alignment and speaker attribution.
                 </h3>
                 <p className="mt-3 text-[14px] leading-6 text-on-surface-variant">
-                  WhisperX large-v3-turbo and Nemotron-3-Diarization merge
-                  English and Arabic passes by script and confidence.
+                  WhisperX, dialect-tuned Arabic ASR (Egyptian, Gulf, Levantine,
+                  Maghrebi, Iraqi, MSA), and Nemotron-3 merge passes by script and confidence.
                 </p>
               </div>
 
-              <div className="rounded-2xl border border-outline-variant bg-surface-container p-7 lg:col-span-7">
+              <div className="rounded-2xl border border-outline-variant bg-surface-container p-7 transition-colors duration-150 ease-standard hover:border-outline/60 lg:col-span-7">
                 <div className="flex items-center justify-between gap-2">
                   <p className="font-mono text-[12px] text-on-surface-variant">
                     04 · Non-destructive timeline
                   </p>
                   <span className="rounded-lg border border-outline-variant px-2 py-0.5 font-mono text-[11px] text-on-surface-variant">
-                    0 min draft
+                    0 cr draft
                   </span>
                 </div>
                 <h3 className="mt-4 text-[20px] font-medium tracking-[-0.01em]">
@@ -847,13 +871,13 @@ export default function Landing() {
                 </h2>
                 <p className="mt-2 text-[14px] leading-6 text-on-surface-variant">
                   Projects open as zero-cost drafts. You only spend processing
-                  minutes on the effects you run.
+                  credits on the effects you run.
                 </p>
 
                 <ol className="mt-6 space-y-4">
                   <li className="border-t border-outline-variant pt-4">
                     <p className="font-mono text-[12px] text-on-surface-variant">
-                      Step 01 · 0 min
+                      Step 01 · 0 cr
                     </p>
                     <p className="mt-1 text-[15px] font-medium text-on-surface">
                       Upload source media as a draft
@@ -893,14 +917,110 @@ export default function Landing() {
           </div>
         </section>
 
+        <section
+          id="pricing"
+          className="scroll-mt-20 border-b border-outline-variant px-6 py-20"
+        >
+          <div className="mx-auto max-w-6xl">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="max-w-xl">
+                <p className="font-mono text-[12px] text-on-surface-variant">
+                  Pay-as-you-go credits
+                </p>
+                <h2 className="mt-3 text-[32px] font-semibold leading-10 tracking-[-0.02em]">
+                  Top up what you use. Credits never expire.
+                </h2>
+              </div>
+              <p className="font-mono text-[12px] text-on-surface-variant">
+                100 free credits on signup · No subscription
+              </p>
+            </div>
+
+            <div className="mt-10 grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
+              <div className="rounded-2xl border border-outline-variant bg-surface-container p-6">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="text-[16px] font-medium text-on-surface">
+                    One-time top-up packs
+                  </h3>
+                  <span className="font-mono text-[12px] text-on-surface-variant">
+                    200 credits per $1 base
+                  </span>
+                </div>
+
+                <div className="mt-5 grid gap-3 sm:grid-cols-3">
+                  {LANDING_PACKS.map((pack) => (
+                    <div
+                      key={pack.price}
+                      className="rounded-xl border border-outline-variant bg-surface-container-low p-4"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xl font-semibold text-on-surface">
+                          {pack.price}
+                        </span>
+                        {pack.bonus ? (
+                          <span className="rounded-lg bg-primary px-2 py-0.5 font-mono text-[10px] font-medium text-on-primary">
+                            {pack.bonus}
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-2 font-mono text-[13px] text-on-surface-variant">
+                        {pack.credits}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                <p className="mt-5 text-[13px] leading-5 text-on-surface-variant">
+                  Every effect displays its exact credit cost before running, and
+                  failed jobs are refunded automatically.
+                </p>
+              </div>
+
+              <div className="flex flex-col justify-between rounded-2xl border border-outline-variant bg-surface-container-low p-6">
+                <div>
+                  <h3 className="text-[16px] font-medium text-on-surface">
+                    Compute-weighted rates
+                  </h3>
+                  <p className="mt-1 text-[13px] text-on-surface-variant">
+                    Per audio minute, rounded up to whole minutes.
+                  </p>
+                  <dl className="mt-4 divide-y divide-outline-variant">
+                    {LANDING_RATES.map((item) => (
+                      <div
+                        key={item.name}
+                        className="flex items-baseline justify-between gap-3 py-2.5 text-[13px]"
+                      >
+                        <dt className="text-on-surface">{item.name}</dt>
+                        <dd className="shrink-0 font-mono text-on-surface-variant">
+                          {item.rate}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+
+                <div className="mt-5 rounded-xl border border-outline-variant bg-surface-container p-4">
+                  <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-on-surface-variant">
+                    Example · 10-minute video
+                  </p>
+                  <p className="mt-1.5 text-[13px] text-on-surface">
+                    Enhance w/ De-Reverb + Transcribe ={" "}
+                    <span className="font-mono font-medium">60 cr ($0.30)</span>
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section className="border-b border-outline-variant bg-surface-container-low px-6 py-20">
           <div className="mx-auto max-w-2xl text-center">
             <h2 className="text-[32px] font-semibold leading-10 tracking-[-0.02em]">
               Ready for the dark suite.
             </h2>
             <p className="mx-auto mt-3 max-w-[46ch] text-[15px] leading-6 text-on-surface-variant">
-              Create a free account to run your own shoot audio through the
-              pipeline. No card required.
+              Start with 100 free credits and run your own shoot audio through
+              the pipeline. No card required.
             </p>
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
               {me ? (

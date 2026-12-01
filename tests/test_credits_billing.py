@@ -1,8 +1,13 @@
+import asyncio
+import subprocess
 from decimal import Decimal
 
+import pytest
+from fastapi import HTTPException
 from sqlmodel import select
 
 from app.models import CreditLedger, UserProfile
+from app.routers import jobs as jobs_router
 from app.services.credits import calculate_job_credits
 from app.services.pipeline import NullPipelineRunner
 from app.services.runpod import RunpodPipelineRunner
@@ -230,3 +235,93 @@ async def test_peaks_streams_local_file_without_loading_audio_via_storage_get(
     assert res.status_code == 200
     assert len(res.json()["peaks"]) > 0
     assert key not in called_keys
+
+
+def test_compute_peaks_from_input_http_reconnect_and_timeout(monkeypatch):
+    captured: dict[str, object] = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs["timeout"])
+
+    monkeypatch.setattr(jobs_router.subprocess, "run", fake_run)
+
+    with pytest.raises(HTTPException) as exc_info:
+        jobs_router.compute_peaks_from_input(
+            "https://example.r2.cloudflarestorage.com/audio.mp3?X-Amz-Signature=secret",
+            120,
+        )
+
+    cmd = captured["cmd"]
+    assert isinstance(cmd, list)
+    i_index = cmd.index("-i")
+    assert cmd[:i_index] == [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-reconnect",
+        "1",
+        "-reconnect_streamed",
+        "1",
+        "-reconnect_delay_max",
+        "5",
+    ]
+    assert captured["kwargs"]["timeout"] == jobs_router.PEAKS_FFMPEG_TIMEOUT_SECONDS
+    assert exc_info.value.status_code == 504
+
+
+async def test_peaks_payload_deduplicates_concurrent_requests(
+    app, client, monkeypatch
+):
+    await register(client)
+    key = await upload(client, make_wav(2))
+    calls = 0
+
+    def fake_compute(source, points):
+        nonlocal calls
+        calls += 1
+        import time
+
+        time.sleep(0.05)
+        return [0.25, 0.75]
+
+    monkeypatch.setattr(jobs_router, "compute_peaks_from_input", fake_compute)
+
+    res1, res2 = await asyncio.gather(
+        jobs_router.peaks_payload(app.state.storage, key, 137),
+        jobs_router.peaks_payload(app.state.storage, key, 137),
+    )
+
+    assert calls == 1
+    assert res1 == {"peaks": [0.25, 0.75]}
+    assert res2 == {"peaks": [0.25, 0.75]}
+
+
+async def test_peaks_cache_header_and_cleanup_on_delete(app, client):
+    await register(client)
+    key = await upload(client, make_wav(2))
+    job = (
+        await client.post(
+            "/api/jobs",
+            json={
+                "upload_key": key,
+                "source_filename": "clip.wav",
+                "fps": "25",
+                "draft": True,
+            },
+        )
+    ).json()
+
+    peaks_res = await client.get(job["source_peaks_url"])
+    assert peaks_res.status_code == 200
+    assert peaks_res.headers.get("cache-control") == "private, max-age=3600"
+
+    cache_object = jobs_router._peaks_cache_object(key, jobs_router.PEAKS_DEFAULT_POINTS)
+    assert await app.state.storage.exists(cache_object)
+
+    del_res = await client.delete(f"/api/jobs/{job['id']}")
+    assert del_res.status_code == 204
+    assert not await app.state.storage.exists(cache_object)
+    assert (key, jobs_router.PEAKS_DEFAULT_POINTS) not in jobs_router.PEAKS_CACHE

@@ -3,6 +3,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
@@ -46,6 +47,8 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        is_asset = scope.get("path", "").startswith("/assets/")
+
         async def send_with_headers(message) -> None:
             if message["type"] == "http.response.start":
                 raw_headers = list(message.get("headers", []))
@@ -53,10 +56,28 @@ class SecurityHeadersMiddleware:
                 for name, value in self._headers:
                     if name not in existing:
                         raw_headers.append((name, value))
+                if is_asset and b"cache-control" not in existing:
+                    raw_headers.append(
+                        (b"cache-control", b"public, max-age=31536000, immutable")
+                    )
                 message = {**message, "headers": raw_headers}
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+class SafeGZipMiddleware:
+    """Compress buffered HTTP responses while bypassing SSE streams."""
+
+    def __init__(self, app, *, minimum_size: int = 1000) -> None:
+        self.app = app
+        self._gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or scope.get("path", "").endswith("/events"):
+            await self.app(scope, receive, send)
+            return
+        await self._gzip(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -99,6 +120,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Parecut", version="0.1.0", lifespan=lifespan)
     app.add_middleware(SecurityHeadersMiddleware, is_prod=settings.app_env == "prod")
+    app.add_middleware(SafeGZipMiddleware, minimum_size=1000)
     app.state.settings = settings
     app.state.rate_limiter = RateLimiter()
     settings.storage_dir.mkdir(parents=True, exist_ok=True)

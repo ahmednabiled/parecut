@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiFetch } from "../api/client";
 import type { Job, JobStatus, ProfileResponse } from "../api/types";
-import { useAuth } from "../auth/AuthProvider";
+import { useAuth } from "../auth/useAuth";
 import Icon from "../components/Icon";
 import StatusPill from "../components/StatusPill";
 import { formatCredits } from "../lib/credits";
@@ -122,13 +122,14 @@ export default function Dashboard() {
       <section className="mt-8 overflow-hidden rounded-xl border border-outline-variant bg-surface-container">
         <div className="grid lg:grid-cols-[1.45fr_1fr]">
           <div className="p-6">
-            <div className="flex flex-wrap items-baseline justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-[13px] text-on-surface-variant">Processing credits</p>
               <Link
                 to="/billing"
-                className="text-[12px] font-medium text-on-surface underline decoration-outline underline-offset-4 transition-colors duration-150 ease-standard hover:decoration-on-surface"
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-outline px-3 text-[12px] font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high"
               >
                 Top up credits
+                <Icon name="arrow_forward" size={14} />
               </Link>
             </div>
             <p className="mt-2 font-mono text-[40px] font-medium leading-none tracking-[-0.03em]">
@@ -237,7 +238,7 @@ export default function Dashboard() {
         {profileQuery.isPending ? (
           <div
             aria-label="Loading projects"
-            className="mt-4 divide-y divide-outline-variant overflow-hidden rounded-xl border border-outline-variant bg-surface-container"
+            className="mt-4 animate-pulse divide-y divide-outline-variant overflow-hidden rounded-xl border border-outline-variant bg-surface-container"
           >
             {[0, 1, 2].map((row) => (
               <div
@@ -337,7 +338,14 @@ export default function Dashboard() {
                           </span>
                         </p>
                       </div>
-                      <StatusPill status={job.status} />
+                      <div className="flex items-center gap-3">
+                        <StatusPill status={job.status} />
+                        <Icon
+                          name="arrow_forward"
+                          size={15}
+                          className="hidden text-on-surface-variant opacity-40 transition-all duration-150 ease-standard group-hover:translate-x-0.5 group-hover:opacity-100 sm:inline-block"
+                        />
+                      </div>
                     </Link>
 
                     {confirming ? (

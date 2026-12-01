@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useMatch, useNavigate } from "react-router-dom";
 import { apiFetch } from "../api/client";
 import type { ProfileResponse } from "../api/types";
-import { useAuth } from "../auth/AuthProvider";
+import { useAuth } from "../auth/useAuth";
 import { formatCredits } from "../lib/credits";
 import Icon, { type IconName } from "./Icon";
 
@@ -157,7 +157,7 @@ export default function AppShell() {
               className={({ isActive }) =>
                 `flex items-center gap-3 whitespace-nowrap rounded-full px-4 py-2.5 text-sm transition-colors duration-150 ease-standard ${
                   isActive
-                    ? "bg-surface-container-high text-on-surface"
+                    ? "bg-surface-container-high font-medium text-on-surface"
                     : "text-on-surface-variant hover:bg-surface-container hover:text-on-surface"
                 }`
               }
@@ -172,14 +172,14 @@ export default function AppShell() {
           <NavLink
             to="/billing"
             onClick={closeOnMobile}
-            className="block rounded-xl border border-outline-variant bg-surface-container p-4 transition-colors duration-150 ease-standard hover:bg-surface-container-high"
+            className="block rounded-xl border border-outline-variant bg-surface-container p-4 transition-colors duration-150 ease-standard hover:border-outline/70 hover:bg-surface-container-high"
           >
             <div className="flex items-center justify-between gap-2 text-[13px] text-on-surface-variant">
               <span className="flex items-center gap-2">
                 <NavIcon name="graphic_eq" />
-                Processing credits
+                Credits
               </span>
-              <span className="text-[11px] underline decoration-outline-variant underline-offset-4">
+              <span className="rounded-full border border-outline-variant px-2 py-0.5 text-[10px] font-medium text-on-surface">
                 Top up
               </span>
             </div>
@@ -192,9 +192,18 @@ export default function AppShell() {
           </NavLink>
 
           <div className="flex items-center gap-3 border-t border-outline-variant px-1 pt-4">
-            <div className="grid size-8 shrink-0 place-items-center rounded-full bg-surface-container-highest text-[12px] font-medium text-on-surface">
-              {(me?.user.full_name || me?.user.email || "?").slice(0, 1).toUpperCase()}
-            </div>
+            {me?.user.avatar_url ? (
+              <img
+                src={me.user.avatar_url}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="size-8 shrink-0 rounded-full object-cover"
+              />
+            ) : (
+              <div className="grid size-8 shrink-0 place-items-center rounded-full bg-surface-container-highest text-[12px] font-medium text-on-surface">
+                {(me?.user.full_name || me?.user.email || "?").slice(0, 1).toUpperCase()}
+              </div>
+            )}
             <div className="min-w-0 flex-1">
               <p className="truncate text-[13px] text-on-surface">{me?.user.full_name}</p>
               <p className="truncate text-[12px] text-on-surface-variant">

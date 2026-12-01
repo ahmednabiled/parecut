@@ -3,8 +3,17 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
 import type { CheckoutResponse, ProfileResponse, TopUpPack } from "../api/types";
-import { useAuth } from "../auth/AuthProvider";
+import { useAuth } from "../auth/useAuth";
 import { formatCredits } from "../lib/credits";
+
+const PACK_ESTIMATES: Record<string, string> = {
+  pack_2: "~6 full 10-min videos",
+  pack_5: "~16 full 10-min videos",
+  pack_10: "~35 full 10-min videos",
+  pack_25: "~90 full 10-min videos",
+  pack_50: "~190 full 10-min videos",
+  pack_100: "~400 full 10-min videos",
+};
 
 const EFFECT_RATES = [
   { name: "Noise reduction (DeepFilterNet3)", rate: "1 cr / min" },
@@ -147,21 +156,36 @@ export default function Billing() {
             const busy =
               checkoutMutation.isPending &&
               checkoutMutation.variables === pack.id;
+            const featured = pack.id === "pack_10";
+            const estimate =
+              PACK_ESTIMATES[pack.id] ??
+              `~${Math.round(pack.credits / 60)} full 10-min videos`;
             return (
               <article
                 key={pack.id}
-                className="flex flex-col justify-between rounded-xl border border-outline-variant bg-surface-container p-5"
+                className={`flex flex-col justify-between rounded-xl border p-5 transition-colors duration-150 ease-standard ${
+                  featured
+                    ? "border-outline bg-surface-container-high"
+                    : "border-outline-variant bg-surface-container hover:border-outline/70"
+                }`}
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-2xl font-semibold text-on-surface">
                       ${pack.price_usd}
                     </span>
-                    {pack.bonus_percent > 0 ? (
-                      <span className="rounded-lg bg-primary px-2 py-0.5 font-mono text-[11px] font-medium text-on-primary">
-                        +{pack.bonus_percent}% bonus
-                      </span>
-                    ) : null}
+                    <div className="flex items-center gap-1.5">
+                      {featured ? (
+                        <span className="rounded-lg border border-outline px-2 py-0.5 text-[11px] font-medium text-on-surface">
+                          Popular
+                        </span>
+                      ) : null}
+                      {pack.bonus_percent > 0 ? (
+                        <span className="rounded-lg bg-primary px-2 py-0.5 font-mono text-[11px] font-medium text-on-primary">
+                          +{pack.bonus_percent}% bonus
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
                   <p className="mt-3 font-mono text-lg text-on-surface">
                     {pack.credits.toLocaleString()} credits
@@ -169,13 +193,20 @@ export default function Billing() {
                   <p className="mt-1 font-mono text-[12px] text-on-surface-variant">
                     ${perCredit} / credit
                   </p>
+                  <p className="mt-2 text-[12px] text-on-surface-variant">
+                    {estimate}
+                  </p>
                 </div>
 
                 <button
                   type="button"
                   disabled={checkoutMutation.isPending}
                   onClick={() => checkoutMutation.mutate(pack.id)}
-                  className="mt-5 h-10 w-full rounded-[20px] border border-outline px-4 text-sm font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50"
+                  className={`mt-5 h-10 w-full rounded-[20px] px-4 text-sm transition-colors duration-150 ease-standard disabled:cursor-not-allowed disabled:opacity-50 ${
+                    featured
+                      ? "bg-primary font-semibold text-on-primary hover:bg-[#dcdcdc] active:bg-[#c9c9c9]"
+                      : "border border-outline font-medium text-on-surface hover:bg-surface-container-high"
+                  }`}
                 >
                   {busy ? "Preparing…" : `Buy $${pack.price_usd} pack`}
                 </button>

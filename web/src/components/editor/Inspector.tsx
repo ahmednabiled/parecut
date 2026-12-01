@@ -623,7 +623,7 @@ function EffectRow({
             isEnhance ? dereverb : undefined,
           )
         }
-        className="mt-4 inline-flex h-8 items-center gap-2 rounded-[16px] border border-outline px-3 text-[12px] font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50"
+        className="mt-4 inline-flex h-8 items-center gap-2 rounded-[16px] border border-outline px-3 text-[12px] font-medium text-on-surface transition-colors duration-150 ease-standard hover:border-on-surface hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50"
       >
         {busy ? <span className="spinner" aria-hidden="true" /> : null}
         {busy ? (

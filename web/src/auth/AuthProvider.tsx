@@ -1,14 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { createContext, useContext, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { apiFetch } from "../api/client";
 import type { SessionUser } from "../api/types";
-
-interface AuthState {
-  me: SessionUser | null;
-  isLoading: boolean;
-}
-
-const AuthContext = createContext<AuthState>({ me: null, isLoading: true });
+import { AuthContext } from "./useAuth";
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const query = useQuery<SessionUser>({
@@ -28,8 +22,4 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       {children}
     </AuthContext.Provider>
   );
-}
-
-export function useAuth(): AuthState {
-  return useContext(AuthContext);
 }

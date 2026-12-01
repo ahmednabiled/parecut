@@ -2,11 +2,13 @@ import array
 import asyncio
 import hashlib
 import json
+import logging
 import mimetypes
 import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
@@ -136,6 +138,7 @@ async def media_response(
     safe_filename = filename.replace('"', "").replace("\r", "").replace("\n", "")
     headers = {
         "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=3600",
         "Content-Disposition": f'inline; filename="{safe_filename}"',
     }
     if total <= 0:
@@ -159,8 +162,34 @@ async def media_response(
     )
 
 
+logger = logging.getLogger(__name__)
+
 PEAKS_CACHE: dict[tuple[str, int], list[float]] = {}
 PEAKS_CACHE_LIMIT = 256
+PEAKS_DEFAULT_POINTS = 512
+PEAKS_FFMPEG_TIMEOUT_SECONDS = 600
+PEAKS_SIGNED_URL_TTL_SECONDS = 900
+PEAKS_SAMPLE_RATE = 4000
+PEAKS_MAX_CONCURRENCY = 2
+_PEAKS_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    WeakKeyDictionary()
+)
+_PEAKS_IN_FLIGHT: dict[tuple[str, int], asyncio.Future[list[float]]] = {}
+
+
+def _peaks_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    semaphore = _PEAKS_SEMAPHORES.get(loop)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(PEAKS_MAX_CONCURRENCY)
+        _PEAKS_SEMAPHORES[loop] = semaphore
+    return semaphore
+
+
+def _redact_peaks_source(source: str | bytes) -> str:
+    if isinstance(source, bytes):
+        return f"<bytes:{len(source)}>"
+    return source.split("?", 1)[0]
 
 
 def _cache_peaks(cache_key: tuple[str, int], peaks: list[float]) -> None:
@@ -169,33 +198,76 @@ def _cache_peaks(cache_key: tuple[str, int], peaks: list[float]) -> None:
         PEAKS_CACHE.pop(next(iter(PEAKS_CACHE)))
 
 
+def _peaks_cache_object(key: str, points: int) -> str:
+    return "peaks/" + hashlib.sha256(f"{key}:{points}".encode()).hexdigest() + ".json"
+
+
+async def _delete_peaks_cache(storage: ObjectStorage, key: str) -> None:
+    points_to_delete = {PEAKS_DEFAULT_POINTS}
+    for cached_key, cached_points in list(PEAKS_CACHE):
+        if cached_key == key:
+            points_to_delete.add(cached_points)
+            PEAKS_CACHE.pop((cached_key, cached_points), None)
+    for points in points_to_delete:
+        try:
+            await storage.delete(_peaks_cache_object(key, points))
+        except Exception:
+            pass
+
+
 def compute_peaks_from_input(source: str | bytes, points: int) -> list[float]:
     input_arg = "pipe:0" if isinstance(source, bytes) else source
     stdin_data = source if isinstance(source, bytes) else None
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
+    if isinstance(source, str) and source.startswith(("http://", "https://")):
+        cmd.extend(
+            ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+        )
+    cmd.extend(
+        [
+            "-i",
+            input_arg,
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            str(PEAKS_SAMPLE_RATE),
+            "-f",
+            "s16le",
+            "pipe:1",
+        ]
+    )
     try:
         result = subprocess.run(
-            [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                input_arg,
-                "-vn",
-                "-ac",
-                "1",
-                "-ar",
-                "8000",
-                "-f",
-                "s16le",
-                "pipe:1",
-            ],
+            cmd,
             input=stdin_data,
             check=True,
             capture_output=True,
-            timeout=60,
+            timeout=PEAKS_FFMPEG_TIMEOUT_SECONDS,
         )
+    except subprocess.TimeoutExpired as exc:
+        logger.warning(
+            "Timed out decoding audio for waveform from %s after %ss",
+            _redact_peaks_source(source),
+            PEAKS_FFMPEG_TIMEOUT_SECONDS,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Timed out decoding audio for waveform",
+        ) from exc
     except (OSError, subprocess.SubprocessError) as exc:
+        stderr_text = ""
+        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+            stderr_text = (
+                exc.stderr.decode("utf-8", errors="replace")
+                if isinstance(exc.stderr, (bytes, bytearray))
+                else str(exc.stderr)
+            ).strip()
+        logger.warning(
+            "Failed to decode audio for waveform from %s: %s",
+            _redact_peaks_source(source),
+            stderr_text or exc,
+        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Could not decode audio for waveform",
@@ -233,9 +305,7 @@ async def peaks_payload(
     if peaks is not None:
         return {"peaks": peaks}
 
-    cache_object = (
-        "peaks/" + hashlib.sha256(f"{key}:{points}".encode()).hexdigest() + ".json"
-    )
+    cache_object = _peaks_cache_object(key, points)
     try:
         if await storage.exists(cache_object):
             cached = json.loads(await storage.get(cache_object))
@@ -251,22 +321,50 @@ async def peaks_payload(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found"
         )
-    if isinstance(storage, LocalObjectStorage):
-        source: str | bytes = str(storage._path(key))
-    elif isinstance(storage, R2ObjectStorage):
-        source = storage.signed_download_url(key, Path(key).name, 300)
-    else:
-        source = await storage.get(key)
-    peaks = await asyncio.to_thread(compute_peaks_from_input, source, points)
-    _cache_peaks(cache_key, peaks)
+
+    existing = _PEAKS_IN_FLIGHT.get(cache_key)
+    if existing is not None:
+        return {"peaks": await asyncio.shield(existing)}
+
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[list[float]] = loop.create_future()
+    _PEAKS_IN_FLIGHT[cache_key] = future
     try:
-        await storage.put(
-            cache_object, json.dumps(peaks).encode(), "application/json"
-        )
-    except Exception:
-        # Caching is best effort.
-        pass
-    return {"peaks": peaks}
+        async with _peaks_semaphore():
+            cached_peaks = PEAKS_CACHE.get(cache_key)
+            if cached_peaks is not None:
+                if not future.done():
+                    future.set_result(cached_peaks)
+                return {"peaks": cached_peaks}
+
+            if isinstance(storage, LocalObjectStorage):
+                source: str | bytes = str(storage._path(key))
+            elif isinstance(storage, R2ObjectStorage):
+                source = storage.signed_download_url(
+                    key, Path(key).name, PEAKS_SIGNED_URL_TTL_SECONDS
+                )
+            else:
+                source = await storage.get(key)
+
+            peaks = await asyncio.to_thread(compute_peaks_from_input, source, points)
+            _cache_peaks(cache_key, peaks)
+            try:
+                await storage.put(
+                    cache_object, json.dumps(peaks).encode(), "application/json"
+                )
+            except Exception:
+                # Caching is best effort.
+                pass
+            if not future.done():
+                future.set_result(peaks)
+            return {"peaks": peaks}
+    except BaseException as exc:
+        if not future.done():
+            future.set_exception(exc)
+            future.exception()
+        raise
+    finally:
+        _PEAKS_IN_FLIGHT.pop(cache_key, None)
 
 
 @router.post(
@@ -432,6 +530,7 @@ async def delete_job(
             await storage.delete(key)
         except Exception:
             pass
+        await _delete_peaks_cache(storage, key)
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -519,14 +618,17 @@ async def get_source(
 async def source_peaks(
     job_id: str,
     request: Request,
-    points: int = Query(default=512, ge=64, le=2048),
+    response: Response,
+    points: int = Query(default=PEAKS_DEFAULT_POINTS, ge=64, le=2048),
     user_id: str = Depends(get_current_user_id),
     storage: ObjectStorage = Depends(get_storage),
 ) -> dict[str, list[float]]:
     async with request.app.state.sessionmaker() as session:
         job = await _load_job_for_user(session, user_id, job_id)
         key = job.source_r2_key
-    return await peaks_payload(storage, key, points)
+    result = await peaks_payload(storage, key, points)
+    response.headers["Cache-Control"] = "private, max-age=3600"
+    return result
 
 
 @router.get("/{job_id}/artifacts/{artifact_id}/content")
@@ -558,7 +660,8 @@ async def artifact_peaks(
     job_id: str,
     artifact_id: str,
     request: Request,
-    points: int = Query(default=512, ge=64, le=2048),
+    response: Response,
+    points: int = Query(default=PEAKS_DEFAULT_POINTS, ge=64, le=2048),
     user_id: str = Depends(get_current_user_id),
     storage: ObjectStorage = Depends(get_storage),
 ) -> dict[str, list[float]]:
@@ -570,7 +673,9 @@ async def artifact_peaks(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found"
             )
         key = artifact.r2_key
-    return await peaks_payload(storage, key, points)
+    result = await peaks_payload(storage, key, points)
+    response.headers["Cache-Control"] = "private, max-age=3600"
+    return result
 
 
 @router.patch("/{job_id}/speakers", response_model=JobRead)
@@ -702,6 +807,7 @@ async def delete_artifact(
         await storage.delete(artifact_key)
     except Exception:
         pass
+    await _delete_peaks_cache(storage, artifact_key)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

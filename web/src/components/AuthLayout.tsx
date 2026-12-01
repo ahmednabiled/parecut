@@ -54,7 +54,7 @@ export default function AuthLayout({ title, subtitle, children }: AuthLayoutProp
           </div>
 
           <div className="flex items-center justify-between gap-4 text-[13px] text-on-surface-variant">
-            <p>AI audio engineering and rough-cut preparation.</p>
+            <p>100 free credits included on signup.</p>
             <Link
               to="/"
               className="inline-flex items-center gap-1.5 text-on-surface-variant transition-colors duration-150 ease-standard hover:text-on-surface"
