@@ -919,9 +919,83 @@ def test_transcribe_raw_uses_gentler_silero_vad_parameters(tmp_path, monkeypatch
     assert len(segments) == 1
     assert captured["vad_filter"] is True
     assert captured["vad_parameters"] == {
-        "threshold": 0.35,
+        "onset": 0.35,
+        "offset": 0.20,
         "min_silence_duration_ms": 500,
     }
+    assert captured["hallucination_silence_threshold"] == 1.5
+    assert captured["compression_ratio_threshold"] == 2.2
+
+
+def test_snap_transcript_to_waveform_snaps_pads_and_checks_cuts(tmp_path):
+    import math
+    import wave
+
+    from parecut_engine.schemas import Transcript, TranscriptSegment, TranscriptWord
+    from runpod_app.worker import snap_transcript_to_waveform
+
+    # Build a 3.0s 16 kHz mono WAV:
+    # 0.00-0.50s silence, 0.50-1.00s tone ("word1"), 1.00-1.10s silence,
+    # 1.10-1.50s tone ("word2"), 1.50-2.00s silence, 2.00-2.50s tone ("seg2"),
+    # 2.50-3.00s silence.
+    rate = 16000
+    total_samples = 3 * rate
+    pcm = bytearray()
+    for i in range(total_samples):
+        t = i / rate
+        active = (0.50 <= t < 1.00) or (1.10 <= t < 1.50) or (2.00 <= t < 2.50)
+        sample = int(12000 * math.sin(2.0 * math.pi * 440.0 * t)) if active else 0
+        pcm.extend(sample.to_bytes(2, "little", signed=True))
+
+    wav_path = tmp_path / "speech.wav"
+    with wave.open(str(wav_path), "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(rate)
+        writer.writeframes(bytes(pcm))
+
+    # Deliberately drifted Whisper timestamps (start too early in silence,
+    # interior word boundary shifted into tone, end too early inside tone).
+    transcript = Transcript(
+        speakers=["SPEAKER_00"],
+        segments=[
+            TranscriptSegment(
+                speaker="SPEAKER_00",
+                start=0.30,
+                end=1.40,
+                text="أهلاً بكم",
+                words=[
+                    TranscriptWord(start=0.30, end=0.96, text="أهلاً"),
+                    TranscriptWord(start=0.98, end=1.40, text="بكم"),
+                ],
+            ),
+            TranscriptSegment(
+                speaker="SPEAKER_00",
+                start=2.10,
+                end=2.70,
+                text="تمام",
+                words=[TranscriptWord(start=2.10, end=2.70, text="تمام")],
+            ),
+        ],
+    )
+
+    snapped = snap_transcript_to_waveform(transcript, wav_path)
+    seg1, seg2 = snapped.segments
+
+    # Seg1 speech is 0.50..1.50 -> padded to 0.45..1.58 (both edges in silence)
+    assert 0.43 <= seg1.start <= 0.47
+    assert 1.56 <= seg1.end <= 1.60
+    # Word1 starts near 0.50, word boundary snaps into the 1.00..1.10 silence valley,
+    # Word2 ends near 1.50
+    assert 0.48 <= seg1.words[0].start <= 0.52
+    assert 0.99 <= seg1.words[0].end <= 1.11
+    assert seg1.words[1].start == seg1.words[0].end
+    assert 1.48 <= seg1.words[1].end <= 1.52
+
+    # Seg2 speech is 2.00..2.50 -> padded to 1.95..2.58, no overlap with Seg1
+    assert 1.93 <= seg2.start <= 1.97
+    assert 2.56 <= seg2.end <= 2.60
+    assert seg1.end <= seg2.start
 
 
 def test_transcribe_language_skips_align_when_segments_empty(tmp_path, monkeypatch):

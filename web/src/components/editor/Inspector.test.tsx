@@ -101,7 +101,7 @@ describe("Inspector audio output", () => {
     expect(args[5]).toBe("egyptian");
   });
 
-  it("links raw transcript_before SRT and VTT instead of transcript_after", () => {
+  it("links only ROUGH-CUT.md in Transcript & cut and hides SRT/VTT", () => {
     const transcriptJob = {
       id: "run-1",
       parent_job_id: "proj-1",
@@ -174,6 +174,16 @@ describe("Inspector audio output", () => {
           content_url: "/api/jobs/run-1/artifacts/after-vtt/content",
           peaks_url: "/api/jobs/run-1/artifacts/after-vtt/peaks",
         },
+        {
+          id: "rough-cut",
+          kind: "rough_cut_md",
+          label: "ROUGH-CUT.md",
+          format: "md",
+          size_bytes: 20,
+          download_url: "/api/jobs/run-1/artifacts/rough-cut/download",
+          content_url: "/api/jobs/run-1/artifacts/rough-cut/content",
+          peaks_url: "/api/jobs/run-1/artifacts/rough-cut/peaks",
+        },
       ],
     };
 
@@ -198,14 +208,12 @@ describe("Inspector audio output", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole("link", { name: "SRT" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "ROUGH-CUT.md" })).toHaveAttribute(
       "href",
-      "/api/jobs/run-1/artifacts/before-srt/download",
+      "/api/jobs/run-1/artifacts/rough-cut/download",
     );
-    expect(screen.getByRole("link", { name: "VTT" })).toHaveAttribute(
-      "href",
-      "/api/jobs/run-1/artifacts/before-vtt/download",
-    );
+    expect(screen.queryByRole("link", { name: "SRT" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "VTT" })).toBeNull();
   });
 
   it("applies the Heavy Echo preset and sends dereverb setting", async () => {

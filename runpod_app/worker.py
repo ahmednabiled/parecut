@@ -1,3 +1,4 @@
+import array
 import io
 import json
 import logging
@@ -139,7 +140,36 @@ DF_CHUNK_SECONDS = 120
 DF_OVERLAP_SECONDS = 2
 FFMPEG_TIMEOUT_SECONDS = 600
 TRANSCRIBE_DYNAUDNORM_FILTER = "dynaudnorm=f=150:g=5:p=0.9:m=15"
-RAW_VAD_PARAMETERS = {"threshold": 0.35, "min_silence_duration_ms": 500}
+RAW_VAD_PARAMETERS = {
+    "onset": 0.35,
+    "offset": 0.20,
+    "min_silence_duration_ms": 500,
+}
+RAW_HALLUCINATION_SILENCE_THRESHOLD = 1.5
+RAW_COMPRESSION_RATIO_THRESHOLD = 2.2
+WAVEFORM_FRAME_MS = 10
+WAVEFORM_MIN_SPEECH_DB = -48.0
+WAVEFORM_PRE_PAD_SECONDS = 0.05
+WAVEFORM_POST_PAD_SECONDS = 0.08
+WAVEFORM_EDGE_SEARCH_SECONDS = 0.40
+WAVEFORM_WORD_VALLEY_SECONDS = 0.08
+WAVEFORM_QA_EXPAND_SECONDS = 0.25
+
+
+def _raw_vad_parameters() -> dict[str, Any]:
+    params = dict(RAW_VAD_PARAMETERS)
+    try:
+        from faster_whisper.vad import VadOptions
+
+        fields = getattr(VadOptions, "__dataclass_fields__", None)
+        if fields and "onset" not in fields and "threshold" in fields:
+            return {
+                "threshold": params["onset"],
+                "min_silence_duration_ms": params["min_silence_duration_ms"],
+            }
+    except Exception:
+        pass
+    return params
 
 ARABIC_DIALECT_PROMPTS = {
     "auto": (
@@ -816,7 +846,9 @@ def _transcribe_raw(
         condition_on_previous_text=False,
         word_timestamps=True,
         vad_filter=True,
-        vad_parameters=dict(RAW_VAD_PARAMETERS),
+        vad_parameters=_raw_vad_parameters(),
+        hallucination_silence_threshold=RAW_HALLUCINATION_SILENCE_THRESHOLD,
+        compression_ratio_threshold=RAW_COMPRESSION_RATIO_THRESHOLD,
         initial_prompt=prompt,
     )
 
@@ -1044,6 +1076,216 @@ def merge_words(transcript: Transcript) -> Transcript:
             current = segment.model_copy(deep=True)
     merged.append(current)
     return Transcript(speakers=transcript.speakers, segments=merged)
+
+
+def _build_loudness_map(
+    wav_path: Path, frame_ms: int = WAVEFORM_FRAME_MS
+) -> tuple[list[float], float]:
+    with wave.open(str(wav_path), "rb") as reader:
+        nchannels = reader.getnchannels()
+        sampwidth = reader.getsampwidth()
+        framerate = reader.getframerate()
+        nframes = reader.getnframes()
+        raw = reader.readframes(nframes)
+
+    if sampwidth != 2 or nframes <= 0 or framerate <= 0:
+        return [], 0.0
+
+    duration = nframes / framerate
+    samples_per_frame = max(1, int(round(framerate * frame_ms / 1000.0)))
+
+    try:
+        import numpy as np
+
+        arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        if nchannels > 1:
+            arr = arr.reshape(-1, nchannels).mean(axis=1)
+        pad = (-arr.size) % samples_per_frame
+        if pad:
+            arr = np.pad(arr, (0, pad))
+        frames = arr.reshape(-1, samples_per_frame)
+        rms = np.sqrt(np.mean(frames * frames, axis=1))
+        db = (20.0 * np.log10(np.maximum(rms, 1e-9))).tolist()
+        return db, duration
+    except ImportError:
+        pass
+
+    samples = array.array("h")
+    samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
+    if nchannels > 1:
+        mono = [
+            sum(samples[i : i + nchannels]) / (nchannels * 32768.0)
+            for i in range(0, len(samples) - nchannels + 1, nchannels)
+        ]
+    else:
+        mono = [value / 32768.0 for value in samples]
+
+    db_list: list[float] = []
+    for start in range(0, len(mono), samples_per_frame):
+        chunk = mono[start : start + samples_per_frame]
+        if not chunk:
+            continue
+        rms_val = math.sqrt(sum(v * v for v in chunk) / len(chunk))
+        db_list.append(20.0 * math.log10(max(rms_val, 1e-9)))
+    return db_list, duration
+
+
+def _speech_threshold_db(loudness_db: list[float]) -> float:
+    if not loudness_db:
+        return WAVEFORM_MIN_SPEECH_DB
+    active = sorted(value for value in loudness_db if value > -100.0)
+    if not active or len(active) < 0.7 * len(loudness_db):
+        return WAVEFORM_MIN_SPEECH_DB
+    p15 = active[int(0.15 * (len(active) - 1))]
+    return max(WAVEFORM_MIN_SPEECH_DB, min(-32.0, p15 + 10.0))
+
+
+def snap_transcript_to_waveform(
+    transcript: Transcript, wav_path: Path
+) -> Transcript:
+    if not transcript.segments:
+        return transcript
+
+    loudness_db, duration = _build_loudness_map(wav_path)
+    if not loudness_db or max(loudness_db) < WAVEFORM_MIN_SPEECH_DB:
+        return transcript
+
+    frame_s = WAVEFORM_FRAME_MS / 1000.0
+    n_frames = len(loudness_db)
+    threshold_db = _speech_threshold_db(loudness_db)
+
+    def to_idx(t: float) -> int:
+        return max(0, min(n_frames - 1, int(round(t / frame_s))))
+
+    def find_speech_onset(t: float, lo_t: float, hi_t: float) -> float:
+        idx = to_idx(t)
+        lo = to_idx(lo_t)
+        hi = to_idx(hi_t)
+        if loudness_db[idx] < threshold_db:
+            for i in range(idx, hi + 1):
+                if loudness_db[i] >= threshold_db:
+                    return i * frame_s
+            return t
+        i = idx
+        while i > lo and loudness_db[i - 1] >= threshold_db:
+            i -= 1
+        return i * frame_s
+
+    def find_speech_offset(t: float, lo_t: float, hi_t: float) -> float:
+        idx = to_idx(t)
+        lo = to_idx(lo_t)
+        hi = to_idx(hi_t)
+        if loudness_db[idx] < threshold_db:
+            for i in range(idx, lo - 1, -1):
+                if loudness_db[i] >= threshold_db:
+                    return min(duration, (i + 1) * frame_s)
+            return t
+        i = idx
+        while i < hi and loudness_db[i] >= threshold_db:
+            i += 1
+        return min(duration, i * frame_s)
+
+    def qa_edge(t: float, direction: int, limit_t: float) -> float:
+        idx = to_idx(t)
+        if loudness_db[idx] < threshold_db:
+            return t
+        limit_idx = to_idx(limit_t)
+        best_idx = idx
+        best_db = loudness_db[idx]
+        step = -1 if direction < 0 else 1
+        i = idx + step
+        while (i >= limit_idx) if step < 0 else (i <= limit_idx):
+            val = loudness_db[i]
+            if val < threshold_db:
+                return min(duration, max(0.0, i * frame_s))
+            if val < best_db:
+                best_db = val
+                best_idx = i
+            i += step
+        return min(duration, max(0.0, best_idx * frame_s))
+
+    ordered = sorted(
+        (seg.model_copy(deep=True) for seg in transcript.segments),
+        key=lambda seg: (seg.start, seg.end),
+    )
+    speech_bounds: list[tuple[float, float]] = []
+
+    for idx_seg, seg in enumerate(ordered):
+        prev_bound = ordered[idx_seg - 1].end if idx_seg > 0 else 0.0
+        next_bound = (
+            ordered[idx_seg + 1].start if idx_seg + 1 < len(ordered) else duration
+        )
+
+        speech_start = find_speech_onset(
+            seg.start,
+            max(prev_bound, seg.start - WAVEFORM_EDGE_SEARCH_SECONDS),
+            min(seg.end, seg.start + WAVEFORM_EDGE_SEARCH_SECONDS),
+        )
+        speech_end = find_speech_offset(
+            seg.end,
+            max(speech_start, seg.end - WAVEFORM_EDGE_SEARCH_SECONDS),
+            min(next_bound, seg.end + WAVEFORM_EDGE_SEARCH_SECONDS),
+        )
+        if speech_end <= speech_start:
+            speech_start, speech_end = seg.start, max(seg.end, seg.start + frame_s)
+        speech_bounds.append((speech_start, speech_end))
+
+        if seg.words:
+            words = seg.words
+            if abs(words[0].start - speech_start) <= WAVEFORM_EDGE_SEARCH_SECONDS:
+                words[0].start = speech_start
+            if abs(words[-1].end - speech_end) <= WAVEFORM_EDGE_SEARCH_SECONDS:
+                words[-1].end = max(speech_end, words[-1].start + frame_s)
+
+            for k in range(len(words) - 1):
+                left = words[k]
+                right = words[k + 1]
+                if abs(right.start - left.end) <= 0.12:
+                    mid = 0.5 * (left.end + right.start)
+                    lo_w = max(left.start + frame_s, mid - WAVEFORM_WORD_VALLEY_SECONDS)
+                    hi_w = min(right.end - frame_s, mid + WAVEFORM_WORD_VALLEY_SECONDS)
+                    if hi_w > lo_w:
+                        lo_i, hi_i = to_idx(lo_w), to_idx(hi_w)
+                        valley_i = min(
+                            range(lo_i, hi_i + 1), key=lambda f: loudness_db[f]
+                        )
+                        snapped = valley_i * frame_s
+                        left.end = snapped
+                        right.start = snapped
+
+            for k, word in enumerate(words):
+                if k > 0 and word.start < words[k - 1].end:
+                    word.start = words[k - 1].end
+                if word.end <= word.start:
+                    word.end = min(duration, word.start + frame_s)
+
+        padded_start = max(0.0, speech_start - WAVEFORM_PRE_PAD_SECONDS)
+        padded_end = min(duration, speech_end + WAVEFORM_POST_PAD_SECONDS)
+
+        seg.start = qa_edge(
+            padded_start, -1, max(0.0, padded_start - WAVEFORM_QA_EXPAND_SECONDS)
+        )
+        seg.end = qa_edge(
+            padded_end, 1, min(duration, padded_end + WAVEFORM_QA_EXPAND_SECONDS)
+        )
+        if seg.end <= seg.start:
+            seg.end = min(duration, seg.start + frame_s)
+
+    for idx_seg in range(len(ordered) - 1):
+        left_seg = ordered[idx_seg]
+        right_seg = ordered[idx_seg + 1]
+        if left_seg.end > right_seg.start:
+            gap_lo = speech_bounds[idx_seg][1]
+            gap_hi = speech_bounds[idx_seg + 1][0]
+            if gap_hi > gap_lo:
+                lo_i, hi_i = to_idx(gap_lo), to_idx(gap_hi)
+                split = min(range(lo_i, hi_i + 1), key=lambda f: loudness_db[f]) * frame_s
+            else:
+                split = 0.5 * (left_seg.end + right_seg.start)
+            left_seg.end = max(left_seg.start + frame_s, split)
+            right_seg.start = min(right_seg.end - frame_s, left_seg.end)
+
+    return Transcript(speakers=transcript.speakers, segments=ordered)
 
 
 def diarize_audio(
@@ -1424,6 +1666,11 @@ def _run_handler(
             )
             transcript = assign_speakers(transcript, turns)
             transcript = merge_words(transcript)
+            if working_wav.is_file() and transcript.segments:
+                try:
+                    transcript = snap_transcript_to_waveform(transcript, working_wav)
+                except Exception:
+                    logger.exception("waveform snapping failed; keeping raw timestamps")
             _progress(job, "transcribe", 100)
 
         roles: dict[str, SpeakerRole] = {

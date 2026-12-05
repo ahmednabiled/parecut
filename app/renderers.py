@@ -289,8 +289,66 @@ def _cell(value: str | None) -> str:
     return (value or "").replace("|", "\\|").replace("\n", " ")
 
 
+def _distribute_tokens(
+    start: float, end: float, text: str
+) -> list[tuple[float, float, str]]:
+    tokens = text.split()
+    if not tokens:
+        return []
+    if len(tokens) == 1:
+        return [(start, end, tokens[0])]
+    duration = max(0.0, end - start)
+    count = len(tokens)
+    return [
+        (
+            start + (duration * idx) / count,
+            start + (duration * (idx + 1)) / count,
+            token,
+        )
+        for idx, token in enumerate(tokens)
+    ]
+
+
+def _segment_timed_words(segment) -> list[tuple[float, float, str]]:
+    if segment.words:
+        timed: list[tuple[float, float, str]] = []
+        for entry in segment.words:
+            timed.extend(_distribute_tokens(entry.start, entry.end, entry.text))
+        if timed:
+            return timed
+    return _distribute_tokens(segment.start, segment.end, segment.text or "")
+
+
+def _timeline_row(
+    index: int,
+    start: float,
+    end: float,
+    speaker: str | None,
+    text: str | None,
+    fps: str,
+) -> str:
+    return "| {i} | `{sc}` | `{ec}` | `{si}` | `{so}` | `{ss:.3f}` | `{es:.3f}` | `{inf}` | `{outf}` | `{spk}` | {body} |".format(
+        i=index,
+        sc=format_clock(start),
+        ec=format_clock(end),
+        si=format_smpte(start, fps),
+        so=format_smpte(end, fps),
+        ss=start,
+        es=end,
+        inf=frame_number(start, fps),
+        outf=frame_number(end, fps),
+        spk=speaker or "—",
+        body=_cell(text),
+    )
+
+
 def render_rough_cut_md(meta: RoughCutMeta, transcript: Transcript) -> str:
     segments = sorted(transcript.segments, key=lambda item: (item.start, item.end))
+    word_rows = [
+        (w_start, w_end, segment.speaker, w_text)
+        for segment in segments
+        for w_start, w_end, w_text in _segment_timed_words(segment)
+    ]
     total_frames = frame_number(meta.duration_seconds, meta.fps)
     sample_rate = f"{meta.sample_rate} Hz" if meta.sample_rate else "unknown"
 
@@ -304,35 +362,45 @@ def render_rough_cut_md(meta: RoughCutMeta, transcript: Transcript) -> str:
         f"- **Frame Rate:** `{meta.fps} fps`",
         f"- **Sample Rate:** `{sample_rate}`",
         f"- **Segments:** `{len(segments)}`",
-        "",
-        "## Detailed Transcription",
+        f"- **Words:** `{len(word_rows)}`",
         "",
     ]
 
     if not segments:
-        lines.append("_No speech segments detected._")
-        lines.append("")
+        lines.extend(
+            [
+                "## Detailed Transcription",
+                "",
+                "_No speech segments detected._",
+                "",
+            ]
+        )
         return "\n".join(lines)
 
+    if word_rows:
+        lines += [
+            "## Word-Level Transcription",
+            "",
+            "| # | Start (Clock) | End (Clock) | Start (TC) | End (TC) | Start (Sec) | End (Sec) | In Frame | Out Frame | Speaker | Word |",
+            "|---|---|---|---|---|---|---|---|---|---|---|",
+        ]
+        for index, (w_start, w_end, speaker, word) in enumerate(word_rows, start=1):
+            lines.append(
+                _timeline_row(index, w_start, w_end, speaker, word, meta.fps)
+            )
+        lines.append("")
+
     lines += [
+        "## Detailed Transcription",
+        "",
         "| # | Start (Clock) | End (Clock) | Start (TC) | End (TC) | Start (Sec) | End (Sec) | In Frame | Out Frame | Speaker | Transcription |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
 
     for index, segment in enumerate(segments, start=1):
         lines.append(
-            "| {i} | `{sc}` | `{ec}` | `{si}` | `{so}` | `{ss:.3f}` | `{es:.3f}` | `{inf}` | `{outf}` | `{spk}` | {text} |".format(
-                i=index,
-                sc=format_clock(segment.start),
-                ec=format_clock(segment.end),
-                si=format_smpte(segment.start, meta.fps),
-                so=format_smpte(segment.end, meta.fps),
-                ss=segment.start,
-                es=segment.end,
-                inf=frame_number(segment.start, meta.fps),
-                outf=frame_number(segment.end, meta.fps),
-                spk=segment.speaker or "—",
-                text=_cell(segment.text),
+            _timeline_row(
+                index, segment.start, segment.end, segment.speaker, segment.text, meta.fps
             )
         )
 

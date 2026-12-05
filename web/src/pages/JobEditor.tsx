@@ -929,7 +929,7 @@ export default function JobEditor() {
           inputLabel={selectedTrack?.label ?? "Original audio"}
           error={applyError}
           shortfall={shortfall}
-          transcriptJob={sourceTranscript?.job ?? null}
+          transcriptJob={transcriptSource?.job ?? sourceTranscript?.job ?? null}
           speakerJob={speakerJob}
           onSpeakerUpdated={handleSpeakerUpdated}
           defaultMix={project.pipeline_config.enhance_mix}

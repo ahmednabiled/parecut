@@ -759,14 +759,6 @@ export default function Inspector({
     setAudioFormatOverride({ runId: lastAudioRun?.id, value });
   }
 
-  const srt = transcriptJob?.artifacts.find(
-    (artifact) =>
-      artifact.kind === "transcript_before" && artifact.format === "srt",
-  );
-  const vtt = transcriptJob?.artifacts.find(
-    (artifact) =>
-      artifact.kind === "transcript_before" && artifact.format === "vtt",
-  );
   const roughCut = transcriptJob?.artifacts.find(
     (artifact) => artifact.kind === "rough_cut_md",
   );
@@ -909,19 +901,15 @@ export default function Inspector({
         </h2>
         <p className="mt-1 text-[12px] leading-5 text-on-surface-variant">
           {transcriptJob
-            ? "Raw outputs for the original source file (all speakers). The viewer SRT downloads captions for the selected track."
-            : "Apply Transcribe & rough cut to produce captions and the detailed transcription."}
+            ? "Word-level transcription with timestamps and timecodes. Download SRT captions from the Captions viewer."
+            : "Apply Transcribe & rough cut to generate the word-level transcription markdown and captions."}
         </p>
 
-        {srt || vtt || roughCut ? (
+        {roughCut ? (
           <div className="mt-4 flex flex-wrap gap-2">
-            {srt ? <DownloadLink href={srt.download_url}>SRT</DownloadLink> : null}
-            {vtt ? <DownloadLink href={vtt.download_url}>VTT</DownloadLink> : null}
-            {roughCut ? (
-              <DownloadLink href={roughCut.download_url}>
-                ROUGH-CUT.md
-              </DownloadLink>
-            ) : null}
+            <DownloadLink href={roughCut.download_url}>
+              ROUGH-CUT.md
+            </DownloadLink>
           </div>
         ) : null}
 

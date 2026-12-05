@@ -104,3 +104,25 @@ async def test_unknown_speaker_keys_are_rejected(app, client):
     )
     assert response.status_code == 422
     assert "roles must match detected speakers" in response.json()["detail"]
+
+
+async def test_legacy_rough_cut_download_upgrades_with_word_level(app, client):
+    job = await _completed_job(app, client)
+    md = next(a for a in job["artifacts"] if a["kind"] == "rough_cut_md")
+    async with app.state.sessionmaker() as session:
+        artifact = await session.get(JobArtifact, md["id"])
+        assert artifact is not None
+        legacy = (
+            "# PARECUT DETAILED TRANSCRIPTION\n\n"
+            "## Source Media\n\n"
+            "- **Segments:** `1`\n\n"
+            "## Detailed Transcription\n\n"
+            "legacy body\n"
+        )
+        await app.state.storage.put(artifact.r2_key, legacy.encode("utf-8"), "text/markdown")
+
+    res = await client.get(md["download_url"], follow_redirects=True)
+    assert res.status_code == 200
+    assert "## Word-Level Transcription" in res.text
+    assert "## Detailed Transcription" in res.text
+    assert "Today" in res.text

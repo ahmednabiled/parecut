@@ -197,7 +197,39 @@ PY
 # ships Blackwell (sm_120) kernels plus CUDA 12.8 runtime support.
 RUN pip install --no-cache-dir --no-deps "ctranslate2==4.6.3"
 RUN python -c "import ctranslate2, whisperx; print('ctranslate2', ctranslate2.__version__)"
-RUN python -c "from faster_whisper import WhisperModel; WhisperModel('/opt/whisper-ar-dialectal', device='cpu', compute_type='int8'); print('Arabic dialect model ready')"
+RUN python - <<'PY'
+import math, wave
+from pathlib import Path
+from faster_whisper import WhisperModel
+
+smoke = Path("/tmp/ar_smoke.wav")
+rate = 16000
+frames = bytearray()
+for i in range(rate):
+    sample = int(8000 * math.sin(2.0 * math.pi * 440.0 * i / rate))
+    frames.extend(sample.to_bytes(2, "little", signed=True))
+with wave.open(str(smoke), "wb") as writer:
+    writer.setnchannels(1)
+    writer.setsampwidth(2)
+    writer.setframerate(rate)
+    writer.writeframes(bytes(frames))
+
+model = WhisperModel("/opt/whisper-ar-dialectal", device="cpu", compute_type="int8")
+segments, _info = model.transcribe(
+    str(smoke),
+    language="ar",
+    beam_size=1,
+    condition_on_previous_text=False,
+    word_timestamps=True,
+    vad_filter=True,
+    vad_parameters={"onset": 0.35, "offset": 0.20, "min_silence_duration_ms": 500},
+    hallucination_silence_threshold=1.5,
+    compression_ratio_threshold=2.2,
+)
+list(segments)
+smoke.unlink(missing_ok=True)
+print("Arabic dialect model transcribe + VAD + word_timestamps ready")
+PY
 
 RUN python - <<'PY'
 import whisperx

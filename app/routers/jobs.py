@@ -22,6 +22,7 @@ from app.deps import get_current_user, get_current_user_id, get_settings_dep
 from app.events import EventBroker, get_broker
 from app.models import Job, JobArtifact, User
 from app.ratelimit import rate_limit
+from app.renderers import render_rough_cut_md
 from app.schemas import (
     EffectCreate,
     JobCreate,
@@ -46,6 +47,7 @@ from app.storage import (
     R2ObjectStorage,
     get_storage,
 )
+from parecut_engine.schemas import RoughCutMeta, Transcript
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
@@ -836,6 +838,38 @@ async def download_artifact(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Artifact file not found"
             )
         data = await storage.get(artifact.r2_key)
+        if (
+            artifact.kind == "rough_cut_md"
+            and b"## Word-Level Transcription" not in data
+        ):
+            canonical = (
+                await session.exec(
+                    select(JobArtifact).where(
+                        JobArtifact.job_id == job.id,
+                        JobArtifact.kind == "transcript_before",
+                        JobArtifact.format == "json",
+                    )
+                )
+            ).first()
+            if canonical is not None and await storage.exists(canonical.r2_key):
+                try:
+                    transcript = Transcript.model_validate_json(
+                        await storage.get(canonical.r2_key)
+                    )
+                    transcript_end = max(
+                        (seg.end for seg in transcript.segments), default=0.0
+                    )
+                    duration = job.duration_seconds or transcript_end
+                    meta = RoughCutMeta(
+                        source_filename=job.source_filename,
+                        duration_seconds=duration,
+                        fps=job.fps,
+                        sample_rate=job.sample_rate,
+                        estimated_duration_seconds=duration,
+                    )
+                    data = render_rough_cut_md(meta, transcript).encode("utf-8")
+                except Exception:
+                    pass
         return Response(
             content=data,
             media_type=TEXT_MEDIA_TYPES[artifact.format],
