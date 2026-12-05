@@ -263,7 +263,7 @@ export default function Timeline({
             onClick={onTogglePlay}
             aria-label={isPlaying ? "Pause" : "Play"}
             title="Play / Pause (Space)"
-            className="grid size-10 place-items-center rounded-full bg-primary text-on-primary transition-opacity duration-150 ease-standard hover:opacity-90"
+            className="grid size-10 place-items-center rounded-full bg-primary text-on-primary transition-[opacity,transform] duration-100 ease-standard hover:opacity-90 active:scale-95"
           >
             <Icon name={isPlaying ? "pause" : "play_arrow"} size={20} />
           </button>

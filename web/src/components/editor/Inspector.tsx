@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { memo, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import type {
   ArabicDialect,
@@ -662,7 +662,7 @@ function DownloadLink({
   );
 }
 
-export default function Inspector({
+function Inspector({
   effects,
   durationSeconds = null,
   applying,
@@ -937,6 +937,8 @@ export default function Inspector({
     </aside>
   );
 }
+
+export default memo(Inspector);
 
 function running(run: Job | null): boolean {
   return run !== null && RUNNING_STATUSES.has(run.status);

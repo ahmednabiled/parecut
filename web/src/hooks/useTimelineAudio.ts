@@ -35,10 +35,22 @@ export function useTimelineAudio(
   const lastResyncRef = useRef(new Map<string, number>());
   const mutedRef = useRef(muted);
   const isPlayingRef = useRef(false);
+  const playSessionRef = useRef(0);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [levels, setLevels] = useState<Levels>({ left: 0, right: 0 });
+
+  const pickMaster = useCallback((): HTMLAudioElement | null => {
+    for (const [id, element] of elements.current.entries()) {
+      if (!mutedRef.current[id]) return element;
+    }
+    return (
+      elements.current.get("original") ??
+      Array.from(elements.current.values())[0] ??
+      null
+    );
+  }, []);
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -85,6 +97,8 @@ export function useTimelineAudio(
   }, []);
 
   const pause = useCallback(() => {
+    playSessionRef.current += 1;
+    isPlayingRef.current = false;
     for (const element of elements.current.values()) {
       element.pause();
     }
@@ -120,7 +134,12 @@ export function useTimelineAudio(
       } else if (!master.paused) {
         const nowMs = performance.now();
         for (const [id, element] of elements.current.entries()) {
-          if (element === master || element.seeking || element.ended) {
+          if (
+            element === master ||
+            mutedRef.current[id] ||
+            element.seeking ||
+            element.ended
+          ) {
             continue;
           }
           if (element.paused) {
@@ -168,7 +187,7 @@ export function useTimelineAudio(
     }
 
     const now = performance.now();
-    if (now - lastUiRef.current >= 30) {
+    if (now - lastUiRef.current >= 100) {
       lastUiRef.current = now;
       setCurrentTime(timeRef.current);
 
@@ -239,17 +258,36 @@ export function useTimelineAudio(
   }, []);
 
   const play = useCallback(async () => {
-    const context = ensureGraph();
     const entries = Array.from(elements.current.entries());
     if (entries.length === 0) return;
 
-    const master = masterRef.current;
-    const target = master
-      ? master.ended
-        ? 0
-        : (seekTargetRef.current ?? master.currentTime)
-      : timeRef.current;
+    const session = ++playSessionRef.current;
+    const context = ensureGraph();
+    const activeMaster = pickMaster() ?? entries[0][1];
+    masterRef.current = activeMaster;
+
+    const target = activeMaster.ended
+      ? 0
+      : (seekTargetRef.current ?? timeRef.current);
+
+    const activeEntries = entries.filter(([id]) => !mutedRef.current[id]);
+    const toPlay =
+      activeEntries.length > 0
+        ? activeEntries
+        : entries.filter(([, el]) => el === activeMaster);
+
+    // Flip UI state and start playhead animation immediately on click.
+    isPlayingRef.current = true;
+    setIsPlaying(true);
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(tick);
+
     for (const [id, element] of entries) {
+      const shouldPlay = toPlay.some(([playId]) => playId === id);
+      if (!shouldPlay) {
+        element.pause();
+        continue;
+      }
       if (Math.abs(element.currentTime - target) > 0.15) {
         try {
           element.currentTime = Math.min(target, element.duration || target);
@@ -264,14 +302,30 @@ export function useTimelineAudio(
       }
     }
 
-    if (context) await context.resume();
-    await Promise.all(
-      entries.map(([, element]) => element.play().catch(() => undefined)),
+    if (context && context.state === "suspended") {
+      void context.resume().catch(() => undefined);
+    }
+
+    const results = await Promise.all(
+      toPlay.map(([, element]) =>
+        element
+          .play()
+          .then(() => true)
+          .catch(() => false),
+      ),
     );
-    const masterElement = master ?? entries[0][1];
-    const syncTime = masterElement.currentTime;
-    for (const [, element] of entries) {
-      if (element === masterElement) continue;
+    if (playSessionRef.current !== session) {
+      for (const [, element] of toPlay) element.pause();
+      return;
+    }
+    if (!results.some(Boolean)) {
+      pause();
+      return;
+    }
+
+    const syncTime = activeMaster.currentTime;
+    for (const [, element] of toPlay) {
+      if (element === activeMaster) continue;
       if (Math.abs(element.currentTime - syncTime) > 0.08) {
         try {
           element.currentTime = syncTime;
@@ -280,10 +334,7 @@ export function useTimelineAudio(
         }
       }
     }
-    setIsPlaying(true);
-    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-    rafRef.current = requestAnimationFrame(tick);
-  }, [ensureGraph, tick]);
+  }, [ensureGraph, pause, pickMaster, tick]);
 
   const seek = useCallback(
     (time: number) => {
@@ -293,7 +344,8 @@ export function useTimelineAudio(
       seekTargetRef.current = target;
       seekStartedRef.current = performance.now();
       timeRef.current = target;
-      for (const element of elements.current.values()) {
+      for (const [id, element] of elements.current.entries()) {
+        if (mutedRef.current[id] && element.readyState < 1) continue;
         try {
           element.currentTime = Math.min(target, element.duration || target);
         } catch {
@@ -313,10 +365,8 @@ export function useTimelineAudio(
   const getCurrentTime = useCallback(() => timeRef.current, []);
 
   useEffect(() => {
-    const original = elements.current.get("original");
-    masterRef.current =
-      original ?? Array.from(elements.current.values())[0] ?? null;
-  }, [tracksKey]);
+    masterRef.current = pickMaster();
+  }, [tracksKey, pickMaster]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -324,12 +374,19 @@ export function useTimelineAudio(
     if (context && context.state === "suspended") {
       void context.resume().catch(() => undefined);
     }
-    const master = masterRef.current;
+    const master = pickMaster();
+    masterRef.current = master;
     const cleanups: (() => void)[] = [];
 
-    for (const element of elements.current.values()) {
+    for (const [id, element] of elements.current.entries()) {
+      if (mutedRef.current[id] && element !== master) {
+        element.pause();
+        continue;
+      }
       const syncAndPlay = () => {
-        if (!isPlayingRef.current) return;
+        if (!isPlayingRef.current || (mutedRef.current[id] && element !== master)) {
+          return;
+        }
         try {
           if (master && element !== master) {
             element.currentTime = Math.min(
@@ -359,9 +416,10 @@ export function useTimelineAudio(
     return () => {
       for (const cleanup of cleanups) cleanup();
     };
-  }, [tracksKey, isPlaying, ensureGraph]);
+  }, [tracksKey, isPlaying, ensureGraph, pickMaster]);
 
   useEffect(() => {
+    mutedRef.current = muted;
     for (const [id, gain] of gainsRef.current) {
       // oxlint-disable-next-line react/immutability
       gain.gain.value = muted[id] ? 0 : 1;
@@ -372,7 +430,29 @@ export function useTimelineAudio(
         element.muted = muted[id] ?? false;
       }
     }
-  }, [muted]);
+    const nextMaster = pickMaster();
+    masterRef.current = nextMaster;
+    if (!isPlayingRef.current) return;
+
+    const target = timeRef.current;
+    for (const [id, element] of elements.current.entries()) {
+      const shouldPlay = !muted[id] || element === nextMaster;
+      if (!shouldPlay) {
+        element.pause();
+        continue;
+      }
+      if (element.paused && !element.ended) {
+        try {
+          if (Math.abs(element.currentTime - target) > 0.15) {
+            element.currentTime = Math.min(target, element.duration || target);
+          }
+        } catch {
+          // Ignore seeks before metadata is ready.
+        }
+        void element.play().catch(() => undefined);
+      }
+    }
+  }, [muted, pickMaster]);
 
   useEffect(() => {
     const trackedElements = elements.current;
