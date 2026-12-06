@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
 import type { Job, PresignResponse, ProfileResponse } from "../api/types";
+import CreditAmount from "../components/CreditAmount";
 import Dropzone from "../components/Dropzone";
 import Panel from "../components/Panel";
 import { readAudioDuration, validateUploadFile } from "../lib/audio";
@@ -284,12 +285,14 @@ export default function NewJob() {
             <dl className="space-y-3 text-[13px]">
               <div className="flex items-baseline justify-between gap-4">
                 <dt className="text-on-surface-variant">Credits used now</dt>
-                <dd className="font-mono text-on-surface">0 cr</dd>
+                <dd className="font-mono text-on-surface">
+                  <CreditAmount value={0} size={13} />
+                </dd>
               </div>
               <div className="flex items-baseline justify-between gap-4 border-t border-outline-variant pt-3">
                 <dt className="text-on-surface-variant">Available</dt>
                 <dd className="font-mono text-on-surface">
-                  {formatCredits(balance)} cr
+                  <CreditAmount value={formatCredits(balance)} size={13} />
                 </dd>
               </div>
             </dl>

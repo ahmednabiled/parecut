@@ -29,6 +29,8 @@ class UserRead(BaseModel):
 class AuthConfigResponse(BaseModel):
     demo_enabled: bool
     google_enabled: bool
+    clerk_enabled: bool = False
+    clerk_publishable_key: str | None = None
 
 
 class ForgotPasswordRequest(BaseModel):

@@ -1,10 +1,12 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { UserButton } from "@clerk/react";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useMatch, useNavigate } from "react-router-dom";
 import { apiFetch } from "../api/client";
 import type { ProfileResponse } from "../api/types";
 import { useAuth } from "../auth/useAuth";
 import { formatCredits } from "../lib/credits";
+import CreditAmount from "./CreditAmount";
 import Icon, { type IconName } from "./Icon";
 
 const NAV: { to: string; label: string; icon: IconName; end: boolean }[] = [
@@ -19,8 +21,7 @@ function NavIcon({ name }: { name: IconName }) {
 }
 
 export default function AppShell() {
-  const { me } = useAuth();
-  const queryClient = useQueryClient();
+  const { me, clerkEnabled, signOut: authSignOut } = useAuth();
   const navigate = useNavigate();
   const editor = useMatch("/jobs/:id");
   const [sidebarOpen, setSidebarOpen] = useState(() => {
@@ -95,14 +96,8 @@ export default function AppShell() {
     0;
 
   async function signOut() {
-    try {
-      await apiFetch<void>("/api/auth/logout", { method: "POST" });
-    } catch {
-      // Clear local session state even if the network request fails.
-    } finally {
-      queryClient.clear();
-      navigate("/login", { replace: true });
-    }
+    await authSignOut();
+    navigate("/login", { replace: true });
   }
 
   return (
@@ -192,7 +187,11 @@ export default function AppShell() {
           </NavLink>
 
           <div className="flex items-center gap-3 border-t border-outline-variant px-1 pt-4">
-            {me?.user.avatar_url ? (
+            {clerkEnabled && me?.user.oauth_provider === "clerk" ? (
+              <div className="shrink-0">
+                <UserButton />
+              </div>
+            ) : me?.user.avatar_url ? (
               <img
                 src={me.user.avatar_url}
                 alt=""
@@ -259,7 +258,7 @@ export default function AppShell() {
               to="/billing"
               className="font-mono text-[12px] text-on-surface-variant hover:text-on-surface"
             >
-              {formatCredits(balance)} cr
+              <CreditAmount value={formatCredits(balance)} size={13} />
             </NavLink>
             <button
               type="button"

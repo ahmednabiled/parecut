@@ -1,12 +1,15 @@
+import { SignUp } from "@clerk/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
 import type { AuthConfig, SessionUser } from "../api/types";
+import { useAuth } from "../auth/useAuth";
 import AuthLayout from "../components/AuthLayout";
 import Icon from "../components/Icon";
 
 export default function Register() {
+  const { clerkEnabled } = useAuth();
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -60,6 +63,24 @@ export default function Register() {
     } finally {
       setPending(false);
     }
+  }
+
+  if (clerkEnabled) {
+    return (
+      <AuthLayout
+        title="Create your workspace"
+        subtitle="100 free credits included. No card required."
+      >
+        <div className="flex justify-center">
+          <SignUp
+            routing="path"
+            path="/register"
+            signInUrl="/login"
+            fallbackRedirectUrl="/"
+          />
+        </div>
+      </AuthLayout>
+    );
   }
 
   return (

@@ -24,6 +24,7 @@ import {
   type EffectDefinition,
   type EnhancePreset,
 } from "../../lib/effects";
+import CreditAmount from "../CreditAmount";
 import Icon from "../Icon";
 import SpeakerRoles from "../SpeakerRoles";
 
@@ -633,8 +634,8 @@ function EffectRow({
             <span>
               {run?.status === "completed" ? "Apply again" : definition.action}
             </span>
-            <span className="font-mono text-[11px] text-on-surface-variant">
-              · {credits} cr
+            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-on-surface-variant">
+              · <CreditAmount value={credits} size={13} />
             </span>
           </>
         )}

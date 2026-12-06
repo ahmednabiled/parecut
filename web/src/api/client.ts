@@ -10,6 +10,14 @@ export class ApiError extends Error {
   }
 }
 
+let authTokenProvider: (() => Promise<string | null>) | null = null;
+
+export function setAuthTokenProvider(
+  provider: (() => Promise<string | null>) | null,
+): void {
+  authTokenProvider = provider;
+}
+
 export async function apiFetch<T>(
   path: string,
   init: RequestInit = {},
@@ -17,6 +25,16 @@ export async function apiFetch<T>(
   const headers = new Headers(init.headers);
   if (typeof init.body === "string" && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
+  }
+  if (authTokenProvider && !headers.has("authorization")) {
+    try {
+      const token = await authTokenProvider();
+      if (token) {
+        headers.set("authorization", `Bearer ${token}`);
+      }
+    } catch {
+      // Fall back to cookie auth if token retrieval fails.
+    }
   }
   const response = await fetch(path, {
     ...init,

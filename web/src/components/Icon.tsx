@@ -22,6 +22,7 @@ import playArrow from "@material-symbols/svg-400/rounded/play_arrow.svg";
 import restartAlt from "@material-symbols/svg-400/rounded/restart_alt.svg";
 import search from "@material-symbols/svg-400/rounded/search.svg";
 import settings from "@material-symbols/svg-400/rounded/settings.svg";
+import token from "@material-symbols/svg-400/rounded/token.svg";
 import tune from "@material-symbols/svg-400/rounded/tune.svg";
 import upload from "@material-symbols/svg-400/rounded/upload.svg";
 import visibility from "@material-symbols/svg-400/rounded/visibility.svg";
@@ -55,6 +56,7 @@ const ICONS = {
   restart_alt: restartAlt,
   search,
   settings,
+  token,
   tune,
   upload,
   visibility,

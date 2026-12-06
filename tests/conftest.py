@@ -17,6 +17,8 @@ def settings(tmp_path):
         pipeline_runner="mock",
         mock_stage_delay_ms=0,
         seed_demo=False,
+        clerk_publishable_key=None,
+        clerk_secret_key=None,
     )
 
 

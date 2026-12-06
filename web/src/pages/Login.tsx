@@ -1,12 +1,15 @@
+import { SignIn } from "@clerk/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
 import type { AuthConfig, SessionUser } from "../api/types";
+import { useAuth } from "../auth/useAuth";
 import AuthLayout from "../components/AuthLayout";
 import Icon from "../components/Icon";
 
 export default function Login() {
+  const { clerkEnabled } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -72,6 +75,44 @@ export default function Login() {
     setEmail("demo@parecut.app");
     setPassword("parecut-demo");
     void loginWith("demo@parecut.app", "parecut-demo");
+  }
+
+  if (clerkEnabled) {
+    return (
+      <AuthLayout
+        title="Sign in to Parecut"
+        subtitle="Your jobs, stems, and cut specifications are waiting."
+      >
+        <div className="flex justify-center">
+          <SignIn
+            routing="path"
+            path="/login"
+            signUpUrl="/register"
+            fallbackRedirectUrl={next}
+          />
+        </div>
+        {demoEnabled ? (
+          <div className="mt-6 border-t border-outline-variant pt-5">
+            {bannerError ? (
+              <p
+                role="alert"
+                className="mb-3 rounded-lg border border-error/25 bg-error-container px-3.5 py-2.5 text-[13px] text-on-error-container"
+              >
+                {bannerError}
+              </p>
+            ) : null}
+            <button
+              type="button"
+              disabled={pending}
+              onClick={signInDemo}
+              className="inline-flex h-10 w-full items-center justify-center rounded-full border border-outline px-5 text-[13px] font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high disabled:opacity-50"
+            >
+              {pending ? "Signing in..." : "Use demo account"}
+            </button>
+          </div>
+        ) : null}
+      </AuthLayout>
+    );
   }
 
   return (

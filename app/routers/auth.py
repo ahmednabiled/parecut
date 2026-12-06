@@ -82,6 +82,10 @@ async def auth_config(
     return AuthConfigResponse(
         demo_enabled=settings.is_seed_demo_enabled(),
         google_enabled=settings.is_google_oauth_enabled(),
+        clerk_enabled=settings.is_clerk_enabled(),
+        clerk_publishable_key=(
+            settings.clerk_publishable_key if settings.is_clerk_enabled() else None
+        ),
     )
 
 

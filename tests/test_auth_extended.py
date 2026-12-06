@@ -8,7 +8,12 @@ from app.security import create_password_reset_token, decode_session_token
 async def test_auth_config_and_prod_demo_gate(app, client, tmp_path):
     res = await client.get("/api/auth/config")
     assert res.status_code == 200
-    assert res.json() == {"demo_enabled": False, "google_enabled": False}
+    assert res.json() == {
+        "demo_enabled": False,
+        "google_enabled": False,
+        "clerk_enabled": False,
+        "clerk_publishable_key": None,
+    }
 
     prod_settings = Settings(
         _env_file=None,

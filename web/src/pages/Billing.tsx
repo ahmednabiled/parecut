@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
 import type { CheckoutResponse, ProfileResponse, TopUpPack } from "../api/types";
 import { useAuth } from "../auth/useAuth";
+import CreditAmount from "../components/CreditAmount";
 import { formatCredits } from "../lib/credits";
 
 const PACK_ESTIMATES: Record<string, string> = {
@@ -16,16 +17,18 @@ const PACK_ESTIMATES: Record<string, string> = {
 };
 
 const EFFECT_RATES = [
-  { name: "Noise reduction (DeepFilterNet3)", rate: "1 cr / min" },
-  { name: "Music separation (Demucs)", rate: "2 cr / min" },
-  { name: "Speaker separation (Nemotron diarization)", rate: "2 cr / min" },
+  { name: "Noise reduction (DeepFilterNet3)", value: "1", suffix: "/ min" },
+  { name: "Music separation (Demucs)", value: "2", suffix: "/ min" },
+  { name: "Speaker separation (Nemotron diarization)", value: "2", suffix: "/ min" },
   {
     name: "Transcribe & rough cut (WhisperX / Arabic dialect)",
-    rate: "2 cr / min (1 lang) · 3 cr / min (2 langs)",
+    value: "2–3",
+    suffix: "/ min (1–2 langs)",
   },
   {
     name: "Enhance (Resemble + Studio polish)",
-    rate: "3 cr / min (no De-Reverb) · 4 cr / min (with De-Reverb)",
+    value: "3–4",
+    suffix: "/ min (with De-Reverb)",
   },
 ];
 
@@ -231,7 +234,9 @@ export default function Billing() {
                 className="flex flex-wrap items-baseline justify-between gap-2 py-3 text-[13px]"
               >
                 <dt className="text-on-surface">{item.name}</dt>
-                <dd className="font-mono text-on-surface-variant">{item.rate}</dd>
+                <dd className="font-mono text-on-surface-variant">
+                <CreditAmount value={item.value} suffix={item.suffix} size={13} />
+              </dd>
               </div>
             ))}
           </dl>
@@ -268,7 +273,10 @@ export default function Billing() {
                     }`}
                   >
                     {entry.delta_minutes > 0 ? "+" : ""}
-                    {formatCredits(entry.delta_minutes)} cr
+                    <CreditAmount
+                      value={formatCredits(entry.delta_minutes)}
+                      size={13}
+                    />
                   </span>
                 </li>
               ))}

@@ -1,6 +1,7 @@
 from fastapi import Depends, HTTPException, Request, status
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.clerk_auth import authenticate_clerk_request
 from app.config import Settings
 from app.db import get_session
 from app.models import User
@@ -16,6 +17,10 @@ async def get_current_user(
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings_dep),
 ) -> User:
+    clerk_user = await authenticate_clerk_request(request, session, settings)
+    if clerk_user is not None:
+        return clerk_user
+
     token = request.cookies.get(settings.session_cookie)
     user_id = decode_session_token(token, settings) if token else None
     if not user_id:
@@ -36,6 +41,12 @@ async def get_current_user_id(
     Used by media endpoints that keep the response open for a long time; they
     must not pin a pooled connection while streaming from object storage.
     """
+    if settings.is_clerk_enabled():
+        async with request.app.state.sessionmaker() as session:
+            clerk_user = await authenticate_clerk_request(request, session, settings)
+            if clerk_user is not None:
+                return clerk_user.id
+
     token = request.cookies.get(settings.session_cookie)
     user_id = decode_session_token(token, settings) if token else None
     if not user_id:
@@ -55,6 +66,10 @@ async def get_current_user_optional(
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings_dep),
 ) -> User | None:
+    clerk_user = await authenticate_clerk_request(request, session, settings)
+    if clerk_user is not None:
+        return clerk_user
+
     token = request.cookies.get(settings.session_cookie)
     user_id = decode_session_token(token, settings) if token else None
     if not user_id:

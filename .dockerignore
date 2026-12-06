@@ -4,6 +4,10 @@
 __pycache__
 *.pyc
 .env
+.neon
+web/.env.local
+node_modules
+cloudflare
 var
 web/node_modules
 web/dist

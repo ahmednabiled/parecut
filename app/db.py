@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import Request
 from sqlalchemy import event
@@ -11,12 +12,36 @@ from app.config import Settings
 
 
 def normalize_database_url(url: str) -> str:
-    """Normalize Postgres URLs from PaaS providers to SQLAlchemy's asyncpg driver."""
+    """Normalize Postgres URLs from PaaS providers (e.g. Neon) to SQLAlchemy's asyncpg driver."""
     if url.startswith("postgres://"):
-        return "postgresql+asyncpg://" + url.removeprefix("postgres://")
-    if url.startswith("postgresql://"):
-        return "postgresql+asyncpg://" + url.removeprefix("postgresql://")
-    return url
+        url = "postgresql+asyncpg://" + url.removeprefix("postgres://")
+    elif url.startswith("postgresql://"):
+        url = "postgresql+asyncpg://" + url.removeprefix("postgresql://")
+
+    if not url.startswith("postgresql+asyncpg://"):
+        return url
+
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+
+    params: list[tuple[str, str]] = []
+    has_ssl = False
+    ssl_value: str | None = None
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if key == "channel_binding":
+            continue
+        if key == "sslmode":
+            if value and value != "disable":
+                ssl_value = "require"
+            continue
+        if key == "ssl":
+            has_ssl = True
+        params.append((key, value))
+    if ssl_value and not has_ssl:
+        params.append(("ssl", ssl_value))
+
+    return urlunsplit(parts._replace(query=urlencode(params)))
 
 
 def create_engine(settings: Settings) -> AsyncEngine:

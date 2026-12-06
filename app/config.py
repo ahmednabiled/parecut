@@ -1,3 +1,4 @@
+import base64
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -41,6 +42,10 @@ class Settings(BaseSettings):
     download_url_ttl_seconds: int = 900
     mock_stage_delay_ms: int = 1500
     seed_demo: bool | None = None
+    clerk_publishable_key: str | None = None
+    clerk_secret_key: str | None = None
+    clerk_jwks_url: str | None = None
+    clerk_issuer: str | None = None
     google_client_id: str | None = None
     google_client_secret: str | None = None
     password_reset_ttl_minutes: int = 30
@@ -68,6 +73,37 @@ class Settings(BaseSettings):
 
     def is_google_oauth_enabled(self) -> bool:
         return bool(self.google_client_id and self.google_client_secret)
+
+    def clerk_frontend_api(self) -> str | None:
+        key = (self.clerk_publishable_key or "").strip()
+        if not key:
+            return None
+        for prefix in ("pk_test_", "pk_live_"):
+            if key.startswith(prefix):
+                encoded = key[len(prefix) :]
+                padding = "=" * (-len(encoded) % 4)
+                try:
+                    decoded = base64.b64decode(encoded + padding).decode("utf-8")
+                except Exception:
+                    return None
+                domain = decoded.rstrip("$").strip().rstrip("/")
+                if domain:
+                    return f"https://{domain}"
+        return None
+
+    def effective_clerk_issuer(self) -> str | None:
+        if self.clerk_issuer and self.clerk_issuer.strip():
+            return self.clerk_issuer.strip().rstrip("/")
+        return self.clerk_frontend_api()
+
+    def effective_clerk_jwks_url(self) -> str | None:
+        if self.clerk_jwks_url and self.clerk_jwks_url.strip():
+            return self.clerk_jwks_url.strip()
+        issuer = self.effective_clerk_issuer()
+        return f"{issuer}/.well-known/jwks.json" if issuer else None
+
+    def is_clerk_enabled(self) -> bool:
+        return bool(self.clerk_publishable_key and self.effective_clerk_jwks_url())
 
     def is_rate_limit_enabled(self) -> bool:
         if self.rate_limit_enabled is not None:

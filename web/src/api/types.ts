@@ -23,6 +23,8 @@ export interface UserRead {
 export interface AuthConfig {
   demo_enabled: boolean;
   google_enabled: boolean;
+  clerk_enabled?: boolean;
+  clerk_publishable_key?: string | null;
 }
 
 export interface TopUpPack {
