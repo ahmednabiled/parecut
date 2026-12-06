@@ -206,6 +206,105 @@ async def test_billing_packs_and_checkout(client):
     assert ok.json()["pack_id"] == "pack_10"
 
 
+async def test_paddle_checkout_and_idempotent_webhook(app, client):
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    webhook_secret = "pdl_ntfset_test_secret_123456"
+    app.state.settings.paddle_environment = "sandbox"
+    app.state.settings.paddle_client_token = "test_client_token_abc"
+    app.state.settings.paddle_webhook_secret = webhook_secret
+    app.state.settings.paddle_price_pack_10 = "pri_test_pack_10"
+
+    await register(client, email="buyer@parecut.app")
+    me = (await client.get("/api/auth/me")).json()
+    user_id = me["user"]["id"]
+
+    checkout_res = await client.post("/api/billing/checkout", json={"pack_id": "pack_10"})
+    assert checkout_res.status_code == 200
+    body = checkout_res.json()
+    assert body["status"] == "ready"
+    assert body["provider"] == "paddle"
+    assert body["environment"] == "sandbox"
+    assert body["client_token"] == "test_client_token_abc"
+    assert body["price_id"] == "pri_test_pack_10"
+    assert body["customer_email"] == "buyer@parecut.app"
+    assert body["custom_data"] == {"user_id": user_id, "pack_id": "pack_10"}
+
+    def sign(raw: bytes) -> str:
+        ts = str(int(time.time()))
+        digest = hmac.new(
+            webhook_secret.encode("utf-8"),
+            f"{ts}:".encode("utf-8") + raw,
+            hashlib.sha256,
+        ).hexdigest()
+        return f"ts={ts};h1={digest}"
+
+    event_payload = {
+        "event_type": "transaction.completed",
+        "data": {
+            "id": "txn_test_001",
+            "custom_data": {"user_id": user_id, "pack_id": "pack_10"},
+            "items": [{"price": {"id": "pri_test_pack_10"}, "quantity": 1}],
+        },
+    }
+    raw_event = json.dumps(event_payload).encode("utf-8")
+
+    # Invalid signature rejected
+    bad_res = await client.post(
+        "/api/billing/webhook/paddle",
+        content=raw_event,
+        headers={"Paddle-Signature": "ts=123;h1=deadbeef"},
+    )
+    assert bad_res.status_code == 401
+
+    # Valid signature credits 2100 credits (100 signup + 2100 = 2200)
+    ok_res = await client.post(
+        "/api/billing/webhook/paddle",
+        content=raw_event,
+        headers={"Paddle-Signature": sign(raw_event)},
+    )
+    assert ok_res.status_code == 200
+    assert ok_res.json() == {"status": "credited"}
+
+    profile = (await client.get("/api/profile")).json()["profile"]
+    assert profile["credit_balance_minutes"] == 2200.0
+
+    # Duplicate delivery is idempotent
+    dup_res = await client.post(
+        "/api/billing/webhook/paddle",
+        content=raw_event,
+        headers={"Paddle-Signature": sign(raw_event)},
+    )
+    assert dup_res.status_code == 200
+    assert dup_res.json() == {"status": "already_processed"}
+    profile = (await client.get("/api/profile")).json()["profile"]
+    assert profile["credit_balance_minutes"] == 2200.0
+
+    # Approved refund deducts purchased credits idempotently
+    refund_payload = {
+        "event_type": "adjustment.updated",
+        "data": {
+            "id": "adj_test_001",
+            "transaction_id": "txn_test_001",
+            "action": "refund",
+            "status": "approved",
+        },
+    }
+    raw_refund = json.dumps(refund_payload).encode("utf-8")
+    refund_res = await client.post(
+        "/api/billing/webhook/paddle",
+        content=raw_refund,
+        headers={"Paddle-Signature": sign(raw_refund)},
+    )
+    assert refund_res.status_code == 200
+    assert refund_res.json() == {"status": "refunded"}
+    profile = (await client.get("/api/profile")).json()["profile"]
+    assert profile["credit_balance_minutes"] == 100.0
+
+
 async def test_peaks_streams_local_file_without_loading_audio_via_storage_get(
     app, client, monkeypatch
 ):

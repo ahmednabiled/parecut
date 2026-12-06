@@ -46,6 +46,15 @@ class Settings(BaseSettings):
     clerk_secret_key: str | None = None
     clerk_jwks_url: str | None = None
     clerk_issuer: str | None = None
+    paddle_environment: Literal["sandbox", "production"] = "production"
+    paddle_client_token: str | None = None
+    paddle_webhook_secret: str | None = None
+    paddle_price_pack_2: str | None = None
+    paddle_price_pack_5: str | None = None
+    paddle_price_pack_10: str | None = None
+    paddle_price_pack_25: str | None = None
+    paddle_price_pack_50: str | None = None
+    paddle_price_pack_100: str | None = None
     google_client_id: str | None = None
     google_client_secret: str | None = None
     password_reset_ttl_minutes: int = 30
@@ -104,6 +113,33 @@ class Settings(BaseSettings):
 
     def is_clerk_enabled(self) -> bool:
         return bool(self.clerk_publishable_key and self.effective_clerk_jwks_url())
+
+    def paddle_price_map(self) -> dict[str, str]:
+        pairs = {
+            "pack_2": self.paddle_price_pack_2,
+            "pack_5": self.paddle_price_pack_5,
+            "pack_10": self.paddle_price_pack_10,
+            "pack_25": self.paddle_price_pack_25,
+            "pack_50": self.paddle_price_pack_50,
+            "pack_100": self.paddle_price_pack_100,
+        }
+        return {k: v.strip() for k, v in pairs.items() if v and v.strip()}
+
+    def paddle_price_id_for_pack(self, pack_id: str) -> str | None:
+        return self.paddle_price_map().get(pack_id)
+
+    def paddle_pack_id_for_price(self, price_id: str) -> str | None:
+        for pack_id, pid in self.paddle_price_map().items():
+            if pid == price_id:
+                return pack_id
+        return None
+
+    def is_paddle_enabled(self) -> bool:
+        return bool(
+            self.paddle_client_token
+            and self.paddle_client_token.strip()
+            and self.paddle_price_map()
+        )
 
     def is_rate_limit_enabled(self) -> bool:
         if self.rate_limit_enabled is not None:

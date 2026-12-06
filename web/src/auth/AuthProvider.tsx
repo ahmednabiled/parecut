@@ -55,7 +55,10 @@ function FallbackAuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // Clear local session state even if network request fails.
     } finally {
-      queryClient.clear();
+      queryClient.setQueryData(["me"], null);
+      queryClient.removeQueries({
+        predicate: (q) => q.queryKey[0] !== "me" && q.queryKey[0] !== "auth-config",
+      });
     }
   }, [queryClient]);
 
@@ -104,7 +107,10 @@ function ClerkAuthBridge({ children }: { children: ReactNode }) {
       // Clear local session state even if network request fails.
     } finally {
       setAuthTokenProvider(null);
-      queryClient.clear();
+      queryClient.setQueryData(["me"], null);
+      queryClient.removeQueries({
+        predicate: (q) => q.queryKey[0] !== "me" && q.queryKey[0] !== "auth-config",
+      });
     }
   }, [isSignedIn, clerkSignOut, queryClient]);
 
