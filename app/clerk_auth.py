@@ -142,7 +142,28 @@ async def resolve_clerk_user(
         )
     ).first()
     if user is not None:
-        return user if user.is_active else None
+        if not user.is_active:
+            return None
+        changed = False
+        if claims.email and user.email.endswith("@clerk.parecut.local"):
+            conflict = (
+                await session.exec(select(User).where(User.email == claims.email))
+            ).first()
+            if conflict is None:
+                user.email = claims.email
+                changed = True
+        if claims.full_name and (
+            not user.full_name or user.full_name.startswith("user_")
+        ):
+            user.full_name = claims.full_name[:120]
+            changed = True
+        if claims.avatar_url and not user.avatar_url:
+            user.avatar_url = claims.avatar_url
+            changed = True
+        if changed:
+            session.add(user)
+            await session.commit()
+        return user
 
     email = claims.email
     full_name = claims.full_name

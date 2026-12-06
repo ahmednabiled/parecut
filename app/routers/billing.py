@@ -145,7 +145,9 @@ async def create_checkout(
             environment=settings.paddle_environment,
             client_token=settings.paddle_client_token,
             price_id=price_id,
-            customer_email=user.email,
+            customer_email=(
+                None if user.email.endswith(".local") else user.email
+            ),
             custom_data={"user_id": user.id, "pack_id": pack.id},
         )
 
