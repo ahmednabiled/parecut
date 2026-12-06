@@ -24,6 +24,7 @@ interface DurableObjectStateWithContainer extends DurableObjectState {
 
 interface Env {
   PARECUT_CONTAINER: DurableObjectNamespace;
+  CF_VERSION_METADATA?: { id?: string };
   PARECUT_APP_ENV: string;
   PARECUT_PUBLIC_BASE_URL: string;
   PARECUT_TRUST_PROXY_HEADERS: string;
@@ -201,7 +202,8 @@ export default {
       return Response.redirect(url.toString(), 301);
     }
 
-    const id = env.PARECUT_CONTAINER.idFromName("parecut-prod");
+    const versionTag = env.CF_VERSION_METADATA?.id ?? "v1";
+    const id = env.PARECUT_CONTAINER.idFromName(`parecut-prod-${versionTag}`);
     const stub = env.PARECUT_CONTAINER.get(id);
     return stub.fetch(request);
   },
