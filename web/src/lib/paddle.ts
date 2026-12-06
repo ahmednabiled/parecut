@@ -18,6 +18,8 @@ interface PaddleGlobal {
       settings?: {
         displayMode?: "overlay" | "inline";
         theme?: "dark" | "light";
+        variant?: "one-page" | "multi-page";
+        allowLogout?: boolean;
         locale?: string;
       };
     }): void;
@@ -110,6 +112,8 @@ export async function openPaddleOverlay(options: {
     settings: {
       displayMode: "overlay",
       theme: "dark",
+      variant: "one-page",
+      allowLogout: false,
       locale: "en",
     },
   });
