@@ -111,7 +111,7 @@ export async function openPaddleOverlay(options: {
     customData: options.customData ?? undefined,
     settings: {
       displayMode: "overlay",
-      theme: "dark",
+      theme: "light",
       variant: "one-page",
       allowLogout: false,
       locale: "en",
