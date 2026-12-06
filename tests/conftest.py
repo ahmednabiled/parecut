@@ -19,6 +19,8 @@ def settings(tmp_path):
         seed_demo=False,
         clerk_publishable_key=None,
         clerk_secret_key=None,
+        paddle_client_token=None,
+        paddle_webhook_secret=None,
     )
 
 

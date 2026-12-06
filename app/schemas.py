@@ -63,6 +63,12 @@ class CheckoutResponse(BaseModel):
     status: str
     pack_id: str
     message: str
+    provider: str | None = None
+    environment: str | None = None
+    client_token: str | None = None
+    price_id: str | None = None
+    customer_email: str | None = None
+    custom_data: dict[str, str] | None = None
 
 
 class ProfileRead(BaseModel):

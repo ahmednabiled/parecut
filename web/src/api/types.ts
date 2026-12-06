@@ -39,6 +39,12 @@ export interface CheckoutResponse {
   status: string;
   pack_id: string;
   message: string;
+  provider?: string | null;
+  environment?: "sandbox" | "production" | string | null;
+  client_token?: string | null;
+  price_id?: string | null;
+  customer_email?: string | null;
+  custom_data?: Record<string, string> | null;
 }
 
 export interface ProfileRead {

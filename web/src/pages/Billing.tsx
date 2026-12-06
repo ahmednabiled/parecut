@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
@@ -6,6 +6,7 @@ import type { CheckoutResponse, ProfileResponse, TopUpPack } from "../api/types"
 import { useAuth } from "../auth/useAuth";
 import CreditAmount from "../components/CreditAmount";
 import { formatCredits } from "../lib/credits";
+import { openPaddleOverlay } from "../lib/paddle";
 
 const PACK_ESTIMATES: Record<string, string> = {
   pack_2: "~6 full 10-min videos",
@@ -40,6 +41,12 @@ const REASON_LABELS: Record<string, string> = {
   credit_topup: "Credit top-up",
 };
 
+function formatLedgerReason(reason: string): string {
+  if (reason.startsWith("paddle_topup:")) return "Credit top-up (Paddle)";
+  if (reason.startsWith("paddle_refund:")) return "Credit refund (Paddle)";
+  return REASON_LABELS[reason] ?? reason;
+}
+
 function formatDate(value: string): string {
   return new Date(value).toLocaleString(undefined, {
     month: "short",
@@ -51,6 +58,7 @@ function formatDate(value: string): string {
 
 export default function Billing() {
   const { me } = useAuth();
+  const queryClient = useQueryClient();
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -70,8 +78,45 @@ export default function Billing() {
         method: "POST",
         body: JSON.stringify({ pack_id: packId }),
       }),
-    onSuccess: (res) => {
+    onSuccess: async (res) => {
       setError(null);
+      if (
+        res.status === "ready" &&
+        res.provider === "paddle" &&
+        res.client_token &&
+        res.price_id
+      ) {
+        try {
+          setNotice(null);
+          await openPaddleOverlay({
+            environment:
+              res.environment === "sandbox" ? "sandbox" : "production",
+            clientToken: res.client_token,
+            priceId: res.price_id,
+            customerEmail: res.customer_email,
+            customData: res.custom_data,
+            onCompleted: () => {
+              setNotice(
+                "Payment complete! Your credits are being added to your balance.",
+              );
+              const refresh = () => {
+                void queryClient.invalidateQueries({ queryKey: ["profile"] });
+                void queryClient.invalidateQueries({ queryKey: ["me"] });
+              };
+              refresh();
+              window.setTimeout(refresh, 2500);
+            },
+          });
+          return;
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to open Paddle checkout. Try again.",
+          );
+          return;
+        }
+      }
       setNotice(res.message);
     },
     onError: (err) => {
@@ -259,7 +304,7 @@ export default function Billing() {
                 >
                   <div className="min-w-0">
                     <p className="truncate text-on-surface">
-                      {REASON_LABELS[entry.reason] ?? entry.reason}
+                      {formatLedgerReason(entry.reason)}
                     </p>
                     <p className="font-mono text-[11px] text-on-surface-variant">
                       {formatDate(entry.created_at)}

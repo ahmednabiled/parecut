@@ -49,6 +49,14 @@
     "PARECUT_R2_REGION": "auto",
     "PARECUT_PIPELINE_RUNNER": "runpod",
     "PARECUT_EMAIL_FROM": "Parecut <hello@parecut.com>",
-    "PARECUT_SEED_DEMO": "true"
+    "PARECUT_SEED_DEMO": "false",
+    "PARECUT_PADDLE_ENVIRONMENT": "production",
+    "PARECUT_PADDLE_CLIENT_TOKEN": "live_75ec624869180eeb2a3da8fba1f",
+    "PARECUT_PADDLE_PRICE_PACK_2": "pri_01m94e5cwg4kwj86jyw7rr3saa",
+    "PARECUT_PADDLE_PRICE_PACK_5": "pri_01m94e60vyqn2hgdpe6pjdc65k",
+    "PARECUT_PADDLE_PRICE_PACK_10": "pri_01m94e64ygyqb4zbs619fktc90",
+    "PARECUT_PADDLE_PRICE_PACK_25": "pri_01m94e69b11whvhsk6dsff2hxk",
+    "PARECUT_PADDLE_PRICE_PACK_50": "pri_01m94e6s9m0zmvennd7zvy5wz2",
+    "PARECUT_PADDLE_PRICE_PACK_100": "pri_01m94e6xs57a5htejd0vvktpg0"
   }
 }
