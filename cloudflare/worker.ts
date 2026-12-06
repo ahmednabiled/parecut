@@ -1,0 +1,190 @@
+import { DurableObject } from "cloudflare:workers";
+
+interface ContainerPort {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+interface ContainerHandle {
+  running: boolean;
+  images: { base: unknown };
+  start(options: {
+    image: unknown;
+    instance?: string;
+    enableInternet?: boolean;
+    env?: Record<string, string>;
+  }): void;
+  setInactivityTimeout(ms: number): Promise<void>;
+  getTcpPort(port: number): ContainerPort;
+  monitor(): Promise<void>;
+}
+
+interface DurableObjectStateWithContainer extends DurableObjectState {
+  container?: ContainerHandle;
+}
+
+interface Env {
+  PARECUT_CONTAINER: DurableObjectNamespace;
+  PARECUT_APP_ENV: string;
+  PARECUT_PUBLIC_BASE_URL: string;
+  PARECUT_TRUST_PROXY_HEADERS: string;
+  PARECUT_STORAGE_BACKEND: string;
+  PARECUT_R2_BUCKET: string;
+  PARECUT_R2_REGION: string;
+  PARECUT_PIPELINE_RUNNER: string;
+  PARECUT_EMAIL_FROM: string;
+  PARECUT_SEED_DEMO?: string;
+  PARECUT_SECRET_KEY?: string;
+  PARECUT_DATABASE_URL?: string;
+  PARECUT_R2_ACCOUNT_ID?: string;
+  PARECUT_R2_ACCESS_KEY_ID?: string;
+  PARECUT_R2_SECRET_ACCESS_KEY?: string;
+  PARECUT_R2_ENDPOINT_URL?: string;
+  PARECUT_RUNPOD_API_KEY?: string;
+  PARECUT_RUNPOD_AUDIO_ENDPOINT_ID?: string;
+  PARECUT_RUNPOD_SEPARATE_ENDPOINT_ID?: string;
+  PARECUT_CLERK_PUBLISHABLE_KEY?: string;
+  PARECUT_CLERK_SECRET_KEY?: string;
+  PARECUT_RESEND_API_KEY?: string;
+}
+
+const PORT = 8000;
+const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
+
+const FORWARDED_ENV_KEYS: ReadonlyArray<keyof Env> = [
+  "PARECUT_APP_ENV",
+  "PARECUT_PUBLIC_BASE_URL",
+  "PARECUT_TRUST_PROXY_HEADERS",
+  "PARECUT_STORAGE_BACKEND",
+  "PARECUT_R2_BUCKET",
+  "PARECUT_R2_REGION",
+  "PARECUT_PIPELINE_RUNNER",
+  "PARECUT_EMAIL_FROM",
+  "PARECUT_SEED_DEMO",
+  "PARECUT_SECRET_KEY",
+  "PARECUT_DATABASE_URL",
+  "PARECUT_R2_ACCOUNT_ID",
+  "PARECUT_R2_ACCESS_KEY_ID",
+  "PARECUT_R2_SECRET_ACCESS_KEY",
+  "PARECUT_R2_ENDPOINT_URL",
+  "PARECUT_RUNPOD_API_KEY",
+  "PARECUT_RUNPOD_AUDIO_ENDPOINT_ID",
+  "PARECUT_RUNPOD_SEPARATE_ENDPOINT_ID",
+  "PARECUT_CLERK_PUBLISHABLE_KEY",
+  "PARECUT_CLERK_SECRET_KEY",
+  "PARECUT_RESEND_API_KEY",
+];
+
+function collectContainerEnv(env: Env): Record<string, string> {
+  const result: Record<string, string> = { PORT: String(PORT) };
+  for (const key of FORWARDED_ENV_KEYS) {
+    const value = env[key];
+    if (typeof value === "string" && value.length > 0) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+export class ParecutContainer extends DurableObject<Env> {
+  private starting: Promise<void> | undefined;
+  private monitoring: Promise<void> | undefined;
+
+  constructor(ctx: DurableObjectStateWithContainer, env: Env) {
+    super(ctx, env);
+    const container = ctx.container;
+    if (container?.running) {
+      void ctx.blockConcurrencyWhile(() =>
+        container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS),
+      );
+      this.observeExit();
+    }
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    this.starting ??= this.startAndWaitForPort().finally(() => {
+      this.starting = undefined;
+    });
+    await this.starting;
+
+    const incomingUrl = new URL(request.url);
+    const targetUrl = new URL(request.url);
+    targetUrl.protocol = "http:";
+    targetUrl.host = "container";
+
+    const headers = new Headers(request.headers);
+    headers.set("x-forwarded-proto", incomingUrl.protocol.replace(":", ""));
+    headers.set("x-forwarded-host", incomingUrl.host);
+    headers.delete("host");
+
+    const forwarded = new Request(targetUrl, {
+      method: request.method,
+      headers,
+      body:
+        request.method === "GET" || request.method === "HEAD"
+          ? undefined
+          : request.body,
+      redirect: "manual",
+    });
+
+    const container = (this.ctx as DurableObjectStateWithContainer).container!;
+    return container.getTcpPort(PORT).fetch(forwarded);
+  }
+
+  private async startAndWaitForPort(): Promise<void> {
+    const container = (this.ctx as DurableObjectStateWithContainer).container!;
+    if (!container.running) {
+      container.start({
+        image: container.images.base,
+        instance: "basic",
+        enableInternet: true,
+        env: collectContainerEnv(this.env),
+      });
+    }
+    this.observeExit();
+    await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+
+    const port = container.getTcpPort(PORT);
+    for (let attempt = 0; attempt < 150; attempt++) {
+      try {
+        const response = await port.fetch("http://container/api/health", {
+          signal: AbortSignal.timeout(1500),
+        });
+        await response.body?.cancel();
+        if (response.ok) return;
+      } catch {
+        // Container is still running alembic migrations / booting uvicorn.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    throw new Error("Parecut container did not become ready on port 8000");
+  }
+
+  private observeExit(): void {
+    if (this.monitoring) return;
+    const container = (this.ctx as DurableObjectStateWithContainer).container!;
+    this.monitoring = container
+      .monitor()
+      .then(() => console.log("Parecut container exited"))
+      .catch((error: unknown) =>
+        console.error("Parecut container exited with error:", error),
+      )
+      .finally(() => {
+        this.monitoring = undefined;
+      });
+    this.ctx.waitUntil(this.monitoring);
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.hostname === "www.parecut.com") {
+      url.hostname = "parecut.com";
+      return Response.redirect(url.toString(), 301);
+    }
+
+    const id = env.PARECUT_CONTAINER.idFromName("parecut-prod");
+    const stub = env.PARECUT_CONTAINER.get(id);
+    return stub.fetch(request);
+  },
+};

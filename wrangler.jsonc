@@ -1,0 +1,54 @@
+{
+  "name": "parecut",
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2026-12-05",
+  "observability": {
+    "enabled": true
+  },
+  "routes": [
+    {
+      "pattern": "parecut.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.parecut.com",
+      "custom_domain": true
+    }
+  ],
+  "containers": [
+    {
+      "class_name": "ParecutContainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": {
+          "dockerfile": "./Dockerfile"
+        }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PARECUT_CONTAINER",
+        "class_name": "ParecutContainer"
+      }
+    ]
+  },
+  "exports": {
+    "ParecutContainer": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  "vars": {
+    "PARECUT_APP_ENV": "prod",
+    "PARECUT_PUBLIC_BASE_URL": "https://parecut.com",
+    "PARECUT_TRUST_PROXY_HEADERS": "true",
+    "PARECUT_STORAGE_BACKEND": "r2",
+    "PARECUT_R2_BUCKET": "parecut",
+    "PARECUT_R2_REGION": "auto",
+    "PARECUT_PIPELINE_RUNNER": "runpod",
+    "PARECUT_EMAIL_FROM": "Parecut <hello@parecut.com>",
+    "PARECUT_SEED_DEMO": "true"
+  }
+}
