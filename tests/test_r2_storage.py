@@ -85,7 +85,7 @@ async def test_r2_exists_reraises_unexpected_client_errors():
         await make_storage(BrokenS3()).exists("jobs/1/a.wav")
 
 
-def test_r2_browser_upload_is_proxied_and_worker_upload_is_presigned():
+def test_r2_browser_and_worker_uploads_are_presigned():
     storage = R2ObjectStorage(
         bucket="parecut",
         endpoint_url="https://account.r2.cloudflarestorage.com",
@@ -98,9 +98,8 @@ def test_r2_browser_upload_is_proxied_and_worker_upload_is_presigned():
     worker_upload = storage.signed_direct_upload_url("jobs/1/b.wav", 900)
     download = storage.signed_download_url("jobs/1/a.wav", "a.wav", 900)
 
-    assert upload.startswith("/api/uploads/")
-    token = upload.rsplit("/", 1)[-1]
-    assert storage.verify_upload_token(token) == "jobs/1/a.wav"
+    assert "https://account.r2.cloudflarestorage.com/parecut/jobs/1/a.wav" in upload
+    assert "X-Amz-Signature=" in upload
     assert "https://account.r2.cloudflarestorage.com/parecut/jobs/1/b.wav" in worker_upload
     assert "X-Amz-Signature=" in worker_upload
     assert "https://account.r2.cloudflarestorage.com/parecut/jobs/1/a.wav" in download
