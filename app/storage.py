@@ -448,10 +448,9 @@ class R2ObjectStorage:
         return await asyncio.to_thread(_ffprobe_metadata, url)
 
     def signed_upload_url(self, key: str, ttl_seconds: int) -> str:
-        token = self._tokens.sign(
-            {"k": key, "e": int(time.time()) + ttl_seconds, "p": "put"}
-        )
-        return f"/api/uploads/{token}"
+        # Upload directly to R2 via presigned PUT so large files (>100 MB)
+        # bypass Cloudflare Worker/Container proxy body limits.
+        return self.signed_direct_upload_url(key, ttl_seconds)
 
     def signed_direct_upload_url(self, key: str, ttl_seconds: int) -> str:
         return self._client.generate_presigned_url(
