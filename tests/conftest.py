@@ -21,6 +21,7 @@ def settings(tmp_path):
         clerk_secret_key=None,
         paddle_client_token=None,
         paddle_webhook_secret=None,
+        deepseek_api_key=None,
     )
 
 

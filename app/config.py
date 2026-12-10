@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     paddle_price_pack_25: str | None = None
     paddle_price_pack_50: str | None = None
     paddle_price_pack_100: str | None = None
+    deepseek_api_key: str | None = None
+    deepseek_base_url: str = "https://api.deepseek.com/v1"
+    deepseek_model: str = "deepseek-chat"
+    deepseek_timeout_seconds: float = 60.0
     google_client_id: str | None = None
     google_client_secret: str | None = None
     password_reset_ttl_minutes: int = 30
@@ -140,6 +144,9 @@ class Settings(BaseSettings):
             and self.paddle_client_token.strip()
             and self.paddle_price_map()
         )
+
+    def is_deepseek_enabled(self) -> bool:
+        return bool(self.deepseek_api_key and self.deepseek_api_key.strip())
 
     def is_rate_limit_enabled(self) -> bool:
         if self.rate_limit_enabled is not None:

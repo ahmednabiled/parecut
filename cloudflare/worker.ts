@@ -55,6 +55,9 @@ interface Env {
   PARECUT_PADDLE_PRICE_PACK_25?: string;
   PARECUT_PADDLE_PRICE_PACK_50?: string;
   PARECUT_PADDLE_PRICE_PACK_100?: string;
+  PARECUT_DEEPSEEK_API_KEY?: string;
+  PARECUT_DEEPSEEK_BASE_URL?: string;
+  PARECUT_DEEPSEEK_MODEL?: string;
 }
 
 const PORT = 8000;
@@ -91,6 +94,9 @@ const FORWARDED_ENV_KEYS: ReadonlyArray<keyof Env> = [
   "PARECUT_PADDLE_PRICE_PACK_25",
   "PARECUT_PADDLE_PRICE_PACK_50",
   "PARECUT_PADDLE_PRICE_PACK_100",
+  "PARECUT_DEEPSEEK_API_KEY",
+  "PARECUT_DEEPSEEK_BASE_URL",
+  "PARECUT_DEEPSEEK_MODEL",
 ];
 
 function collectContainerEnv(env: Env): Record<string, string> {

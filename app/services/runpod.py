@@ -13,11 +13,19 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.config import Settings
 from app.events import EventBroker
 from app.models import CreditLedger, Job, JobArtifact, UserProfile, utcnow
+from app.renderers import build_cut_plan, render_rough_cut_md, render_transcript
 from app.services.credits import add_ledger_entry, refund_amount_for_job
+from app.services.llm_transcript import refine_transcript_with_deepseek
 from app.services.pipeline import AUDIO_ARTIFACTS
 from app.services.stages import STAGE_ORDER, enabled_stages
 from app.storage import ObjectStorage
-from parecut_engine.schemas import JobEvent, PipelineConfig
+from parecut_engine.schemas import (
+    JobEvent,
+    PipelineConfig,
+    RoughCutMeta,
+    SpeakerRole,
+    Transcript,
+)
 
 TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"}
 
@@ -527,6 +535,9 @@ class RunpodPipelineRunner:
                         existing.size_bytes = int(raw.get("size_bytes") or 0)
                         session.add(existing)
 
+            if config.transcribe and self._settings.is_deepseek_enabled():
+                await self._refine_transcript_artifacts(session, job, config, output)
+
             job.status = "completed"
             job.completed_at = utcnow()
             session.add(job)
@@ -555,6 +566,108 @@ class RunpodPipelineRunner:
         await self._broker.publish(
             job_id, JobEvent(type="job.completed", job_id=job_id, message="completed")
         )
+
+    async def _refine_transcript_artifacts(
+        self,
+        session: AsyncSession,
+        job: Job,
+        config: PipelineConfig,
+        output: dict,
+    ) -> None:
+        try:
+            await session.flush()
+            artifacts = list(
+                (
+                    await session.exec(
+                        select(JobArtifact).where(JobArtifact.job_id == job.id)
+                    )
+                ).all()
+            )
+            canonical = next(
+                (
+                    a
+                    for a in artifacts
+                    if a.kind == "transcript_before" and a.format == "json"
+                ),
+                None,
+            )
+            if canonical is None:
+                return
+
+            raw_bytes = await self._storage.get(canonical.r2_key)
+            original = Transcript.model_validate_json(raw_bytes)
+            if not original.segments:
+                return
+
+            language_passes = (
+                output.get("language_passes") if isinstance(output, dict) else None
+            )
+            refined = await refine_transcript_with_deepseek(
+                original,
+                languages=list(config.transcription_languages),
+                arabic_dialect=config.arabic_dialect,
+                settings=self._settings,
+                language_passes=language_passes,
+            )
+            if refined.model_dump() == original.model_dump():
+                return
+
+            roles: dict[str, SpeakerRole] = {
+                str(k): (
+                    v if v in ("presenter", "feeder", "cohost") else "presenter"
+                )
+                for k, v in (job.speaker_roles or {}).items()
+            }
+            for speaker in refined.speakers:
+                roles.setdefault(speaker, "presenter")
+
+            plan = build_cut_plan(refined, roles) if refined.segments else []
+            kept_duration = sum(
+                item.end - item.start for item in plan if item.action == "keep"
+            )
+            transcript_end = max(
+                (seg.end for seg in refined.segments), default=0.0
+            )
+            meta = RoughCutMeta(
+                source_filename=job.source_filename,
+                duration_seconds=job.duration_seconds or transcript_end,
+                fps=job.fps,
+                sample_rate=job.sample_rate,
+                estimated_duration_seconds=kept_duration,
+            )
+
+            mime_map = {
+                "json": "application/json",
+                "md": "text/markdown",
+                "srt": "application/x-subrip",
+                "vtt": "text/vtt",
+            }
+            for artifact in artifacts:
+                content: str | None = None
+                if artifact.kind == "transcript_before" and artifact.format in mime_map:
+                    content = render_transcript(
+                        refined, [], {}, job.fps, variant="before", fmt=artifact.format
+                    )
+                elif artifact.kind == "transcript_after" and artifact.format in mime_map:
+                    content = render_transcript(
+                        refined, plan, roles, job.fps, variant="after", fmt=artifact.format
+                    )
+                elif artifact.kind == "rough_cut_md":
+                    content = render_rough_cut_md(meta, refined)
+                if content is None:
+                    continue
+                encoded = content.encode("utf-8")
+                await self._storage.put(
+                    artifact.r2_key,
+                    encoded,
+                    mime_map.get(artifact.format, "text/plain"),
+                )
+                artifact.size_bytes = len(encoded)
+                session.add(artifact)
+        except Exception as exc:
+            logger.warning(
+                "DeepSeek post-processing skipped for job %s: %s", job.id, exc
+            )
 
     async def _fail(self, session: AsyncSession, job: Job, error_code: str) -> None:
         if job.status in {"completed", "failed"}:
