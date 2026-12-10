@@ -991,25 +991,46 @@ def transcribe_languages(
     arabic_dialect: str | None = None,
     *,
     transcriber: Transcriber | None = None,
+    language_passes_out: dict[str, list[dict[str, object]]] | None = None,
 ) -> Transcript:
     selected = list(dict.fromkeys(languages or ["en"]))
     candidates: list[LanguageSegment] = []
     if transcriber is not None:
         for language in selected:
-            candidates.extend(
-                _transcriber_language_segments(
-                    transcriber(wav_path, language), language
-                )
+            lang_segments = _transcriber_language_segments(
+                transcriber(wav_path, language), language
             )
+            if language_passes_out is not None and len(selected) > 1:
+                language_passes_out[language] = [
+                    {
+                        "start": round(seg.start, 3),
+                        "end": round(seg.end, 3),
+                        "text": seg.text.strip(),
+                    }
+                    for seg in lang_segments
+                    if seg.text.strip()
+                ]
+            candidates.extend(lang_segments)
     else:
         with tempfile.TemporaryDirectory() as tmp:
             asr_wav = _normalize_for_transcription(
                 wav_path, Path(tmp) / "transcribe_norm.wav"
             )
             for language in selected:
-                candidates.extend(
-                    _transcribe_language(asr_wav, language, arabic_dialect)
+                lang_segments = _transcribe_language(
+                    asr_wav, language, arabic_dialect
                 )
+                if language_passes_out is not None and len(selected) > 1:
+                    language_passes_out[language] = [
+                        {
+                            "start": round(seg.start, 3),
+                            "end": round(seg.end, 3),
+                            "text": seg.text.strip(),
+                        }
+                        for seg in lang_segments
+                        if seg.text.strip()
+                    ]
+                candidates.extend(lang_segments)
 
     if not candidates:
         return Transcript(speakers=[], segments=[])
@@ -1656,6 +1677,7 @@ def _run_handler(
                     turns = [SpeakerTurn("SPEAKER_01", 0.0, duration)]
 
         transcript = Transcript(speakers=[], segments=[])
+        language_passes: dict[str, list[dict[str, object]]] = {}
         if config.transcribe:
             _progress(job, "transcribe", 40)
             transcript = transcribe_languages(
@@ -1663,6 +1685,7 @@ def _run_handler(
                 config.transcription_languages,
                 config.arabic_dialect,
                 transcriber=transcriber,
+                language_passes_out=language_passes,
             )
             transcript = assign_speakers(transcript, turns)
             transcript = merge_words(transcript)
@@ -1780,7 +1803,7 @@ def _run_handler(
     for stage in stages:
         _progress(job, stage, 100)
 
-    return {
+    result_payload: dict[str, object] = {
         "artifacts": artifacts,
         "stages": stages,
         "speaker_roles": roles,
@@ -1791,6 +1814,9 @@ def _run_handler(
             "speakers": sorted({turn.speaker for turn in turns}),
         },
     }
+    if language_passes:
+        result_payload["language_passes"] = language_passes
+    return result_payload
 
 
 if __name__ == "__main__":

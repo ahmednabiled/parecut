@@ -60,6 +60,8 @@
     "PARECUT_PADDLE_PRICE_PACK_10": "pri_01m94e64ygyqb4zbs619fktc90",
     "PARECUT_PADDLE_PRICE_PACK_25": "pri_01m94e69b11whvhsk6dsff2hxk",
     "PARECUT_PADDLE_PRICE_PACK_50": "pri_01m94e6s9m0zmvennd7zvy5wz2",
-    "PARECUT_PADDLE_PRICE_PACK_100": "pri_01m94e6xs57a5htejd0vvktpg0"
+    "PARECUT_PADDLE_PRICE_PACK_100": "pri_01m94e6xs57a5htejd0vvktpg0",
+    "PARECUT_DEEPSEEK_BASE_URL": "https://api.deepseek.com/v1",
+    "PARECUT_DEEPSEEK_MODEL": "deepseek-chat"
   }
 }
