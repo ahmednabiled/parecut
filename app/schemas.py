@@ -219,6 +219,30 @@ class ProfileUpdate(BaseModel):
         return stripped
 
 
+class ApiKeyCreate(BaseModel):
+    name: str = Field(default="MCP Client", min_length=1, max_length=80)
+
+    @field_validator("name")
+    @classmethod
+    def _non_blank_key_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("name must not be blank")
+        return stripped
+
+
+class ApiKeyRead(BaseModel):
+    id: str
+    name: str
+    key_prefix: str
+    created_at: datetime
+    last_used_at: datetime | None = None
+
+
+class ApiKeyCreated(ApiKeyRead):
+    api_key: str
+
+
 def to_user_read(user) -> UserRead:
     return UserRead(
         id=user.id,

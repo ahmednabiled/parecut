@@ -1,13 +1,25 @@
+import secrets
 from collections import defaultdict
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.db import get_session
-from app.deps import get_current_user
-from app.models import CreditLedger, Job, JobArtifact, User, UserProfile, utcnow
+from app.deps import API_KEY_PREFIX, get_current_user, hash_api_key
+from app.models import (
+    CreditLedger,
+    Job,
+    JobArtifact,
+    User,
+    UserApiKey,
+    UserProfile,
+    utcnow,
+)
 from app.schemas import (
+    ApiKeyCreate,
+    ApiKeyCreated,
+    ApiKeyRead,
     LedgerRead,
     ProfileResponse,
     ProfileUpdate,
@@ -101,3 +113,83 @@ async def update_profile(
     await session.commit()
 
     return await _build_response(session, user, profile)
+
+
+@router.get("/api-keys", response_model=list[ApiKeyRead])
+async def list_api_keys(
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> list[ApiKeyRead]:
+    rows = (
+        await session.exec(
+            select(UserApiKey)
+            .where(UserApiKey.user_id == user.id, UserApiKey.revoked_at.is_(None))
+            .order_by(UserApiKey.created_at.desc())
+        )
+    ).all()
+    return [
+        ApiKeyRead(
+            id=row.id,
+            name=row.name,
+            key_prefix=row.key_prefix,
+            created_at=row.created_at,
+            last_used_at=row.last_used_at,
+        )
+        for row in rows
+    ]
+
+
+@router.post(
+    "/api-keys",
+    response_model=ApiKeyCreated,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_api_key(
+    payload: ApiKeyCreate,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> ApiKeyCreated:
+    raw_key = f"{API_KEY_PREFIX}{secrets.token_urlsafe(32)}"
+    prefix = f"{raw_key[:18]}..."
+    record = UserApiKey(
+        user_id=user.id,
+        name=payload.name,
+        key_prefix=prefix,
+        key_hash=hash_api_key(raw_key),
+    )
+    session.add(record)
+    await session.commit()
+    await session.refresh(record)
+    return ApiKeyCreated(
+        id=record.id,
+        name=record.name,
+        key_prefix=record.key_prefix,
+        created_at=record.created_at,
+        last_used_at=record.last_used_at,
+        api_key=raw_key,
+    )
+
+
+@router.delete("/api-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_api_key(
+    key_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    record = (
+        await session.exec(
+            select(UserApiKey).where(
+                UserApiKey.id == key_id,
+                UserApiKey.user_id == user.id,
+                UserApiKey.revoked_at.is_(None),
+            )
+        )
+    ).first()
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="API key not found"
+        )
+    record.revoked_at = utcnow()
+    session.add(record)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

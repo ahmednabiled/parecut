@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { ApiError, apiFetch } from "../api/client";
 import type { ProfileResponse, SessionUser } from "../api/types";
+import ApiKeysPanel from "../components/ApiKeysPanel";
 
 const FPS_OPTIONS = ["24", "25", "29.97", "30", "50", "60"];
 
@@ -402,6 +403,8 @@ export default function Settings() {
           </div>
         </form>
       ) : null}
+
+      {saved ? <ApiKeysPanel /> : null}
     </div>
   );
 }
