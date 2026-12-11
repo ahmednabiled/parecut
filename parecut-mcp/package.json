@@ -1,0 +1,13 @@
+{
+  "name": "@parecut/mcp",
+  "version": "0.1.0",
+  "description": "Local MCP server for Parecut AI audio engineering and rough-cut preparation",
+  "type": "module",
+  "bin": {
+    "parecut-mcp": "./index.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "Apache-2.0"
+}

@@ -102,3 +102,16 @@ class JobArtifact(SQLModel, table=True):
     r2_key: str
     size_bytes: int = 0
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class UserApiKey(SQLModel, table=True):
+    __tablename__ = "user_api_keys"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
+    name: str
+    key_prefix: str = Field(index=True)
+    key_hash: str = Field(unique=True, index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+    last_used_at: datetime | None = None
+    revoked_at: datetime | None = None

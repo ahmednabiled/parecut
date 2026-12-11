@@ -8,6 +8,7 @@ __pycache__
 web/.env.local
 node_modules
 cloudflare
+parecut-mcp
 var
 web/node_modules
 web/dist
