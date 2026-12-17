@@ -1,4 +1,4 @@
-# Parecut MCP Server (`@parecut/mcp`)
+# Parecut MCP Server (`parecut-mcp`)
 
 Zero-dependency local MCP server for [Parecut](https://parecut.com). Lets AI agents (Claude Desktop, Cursor, Antigravity, Windsurf) upload raw audio/video straight from your local disk, run Parecut's AI audio & transcription effects, read `ROUGH-CUT.md`, and download processed stems back to your local project folder.
 
@@ -11,8 +11,8 @@ Zero-dependency local MCP server for [Parecut](https://parecut.com). Lets AI age
 {
   "mcpServers": {
     "parecut": {
-      "command": "node",
-      "args": ["F:/parecut/parecut-mcp/index.mjs"],
+      "command": "npx",
+      "args": ["-y", "parecut-mcp"],
       "env": {
         "PARECUT_API_KEY": "parecut_sk_YOUR_KEY_HERE",
         "PARECUT_BASE_URL": "https://parecut.com"
