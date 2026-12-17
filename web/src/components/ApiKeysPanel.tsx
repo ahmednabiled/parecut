@@ -79,8 +79,8 @@ export default function ApiKeysPanel() {
     {
       mcpServers: {
         parecut: {
-          command: "node",
-          args: ["/path/to/parecut-mcp/index.mjs"],
+          command: "npx",
+          args: ["-y", "parecut-mcp"],
           env: {
             PARECUT_API_KEY: createdKey ?? "parecut_sk_YOUR_KEY_HERE",
             PARECUT_BASE_URL: "https://parecut.com",
