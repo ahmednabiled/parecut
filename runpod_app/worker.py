@@ -883,6 +883,32 @@ def _transcribe_raw(
     return candidates
 
 
+def _match_source_segment(
+    aligned_segment: dict, raw_segments: list[dict]
+) -> dict:
+    if not raw_segments:
+        return aligned_segment
+    try:
+        a_start = float(aligned_segment.get("start", 0.0))
+        a_end = float(aligned_segment.get("end", a_start))
+    except (TypeError, ValueError):
+        return aligned_segment
+
+    best = aligned_segment
+    best_overlap = 0.0
+    for candidate in raw_segments:
+        try:
+            c_start = float(candidate.get("start", 0.0))
+            c_end = float(candidate.get("end", c_start))
+        except (TypeError, ValueError):
+            continue
+        overlap = max(0.0, min(a_end, c_end) - max(a_start, c_start))
+        if overlap > best_overlap:
+            best_overlap = overlap
+            best = candidate
+    return best
+
+
 def _transcribe_language(
     wav_path: Path, language: str, dialect: str | None = None
 ) -> list[LanguageSegment]:
@@ -921,8 +947,8 @@ def _transcribe_language(
             )
 
     candidates: list[LanguageSegment] = []
-    for index, segment in enumerate(aligned_segments):
-        source = segments[index] if index < len(segments) else segment
+    for segment in aligned_segments:
+        source = _match_source_segment(segment, segments)
         words = _segment_words(segment, source)
         if not words:
             continue
@@ -942,18 +968,217 @@ def _transcribe_language(
 def _transcriber_language_segments(
     transcript: Transcript, language: str
 ) -> list[LanguageSegment]:
-    return [
-        LanguageSegment(
-            language=language,
-            start=segment.start,
-            end=segment.end,
-            text=segment.text.strip(),
-            confidence=0.75,
-            words=[(segment.start, segment.end, segment.text.strip())],
+    result: list[LanguageSegment] = []
+    for segment in transcript.segments:
+        text = segment.text.strip()
+        if not text:
+            continue
+        if segment.words:
+            words = [
+                (float(w.start), float(w.end), w.text.strip())
+                for w in segment.words
+                if w.text.strip()
+            ]
+        else:
+            words = [(segment.start, segment.end, text)]
+        result.append(
+            LanguageSegment(
+                language=language,
+                start=segment.start,
+                end=segment.end,
+                text=text,
+                confidence=0.75,
+                words=words,
+            )
         )
-        for segment in transcript.segments
-        if segment.text.strip()
+    return result
+
+
+MERGE_PAUSE_SECONDS = 0.6
+_WINDOW_MAX_SECONDS = 8.0
+_SENTENCE_ENDINGS = (".", "!", "?", "؟")
+_SPEECH_DETECT_NOISE_DB = -35.0
+_SPEECH_DETECT_MIN_SILENCE = 0.3
+_GAP_RETRY_MIN_SECONDS = 1.0
+_GAP_RETRY_PAD_SECONDS = 0.25
+_GAP_RETRY_MAX_COUNT = 8
+
+
+def _serialize_language_pass(
+    segments: list[LanguageSegment],
+) -> list[dict[str, object]]:
+    items: list[dict[str, object]] = []
+    for seg in segments:
+        text = seg.text.strip()
+        if not text:
+            continue
+        words = [
+            [round(float(ws), 3), round(float(we), 3), str(wt).strip()]
+            for ws, we, wt in seg.words
+            if str(wt).strip()
+        ]
+        items.append(
+            {
+                "start": round(float(seg.start), 3),
+                "end": round(float(seg.end), 3),
+                "text": text,
+                "confidence": round(float(seg.confidence), 4),
+                "words": words,
+            }
+        )
+    return items
+
+
+def _covered_seconds(spans: list[tuple[float, float]]) -> float:
+    if not spans:
+        return 0.0
+    ordered = sorted((min(s, e), max(s, e)) for s, e in spans if e > s)
+    if not ordered:
+        return 0.0
+    merged_s, merged_e = ordered[0]
+    total = 0.0
+    for s, e in ordered[1:]:
+        if s <= merged_e:
+            merged_e = max(merged_e, e)
+        else:
+            total += merged_e - merged_s
+            merged_s, merged_e = s, e
+    total += merged_e - merged_s
+    return round(total, 2)
+
+
+def _split_candidate_chunks(
+    candidate: LanguageSegment,
+    *,
+    max_duration: float = _WINDOW_MAX_SECONDS,
+    pause_gap: float = MERGE_PAUSE_SECONDS,
+) -> list[LanguageSegment]:
+    words = [
+        (float(ws), float(we), str(wt).strip())
+        for ws, we, wt in candidate.words
+        if str(wt).strip()
     ]
+    if len(words) <= 1:
+        text = candidate.text.strip()
+        if not text:
+            return []
+        return [candidate]
+
+    chunks: list[LanguageSegment] = []
+    current: list[tuple[float, float, str]] = [words[0]]
+    for word in words[1:]:
+        prev = current[-1]
+        pause = (word[0] - prev[1]) >= pause_gap
+        sentence_end = prev[2].rstrip().endswith(_SENTENCE_ENDINGS)
+        too_long = (word[1] - current[0][0]) >= max_duration
+        if pause or sentence_end or too_long:
+            chunks.append(
+                LanguageSegment(
+                    language=candidate.language,
+                    start=current[0][0],
+                    end=max(current[0][0], current[-1][1]),
+                    text=" ".join(w[2] for w in current).strip(),
+                    confidence=candidate.confidence,
+                    words=current,
+                )
+            )
+            current = [word]
+        else:
+            current.append(word)
+
+    if current:
+        chunks.append(
+            LanguageSegment(
+                language=candidate.language,
+                start=current[0][0],
+                end=max(current[0][0], current[-1][1]),
+                text=" ".join(w[2] for w in current).strip(),
+                confidence=candidate.confidence,
+                words=current,
+            )
+        )
+    return chunks
+
+
+def _subtract_intervals(
+    base: list[tuple[float, float]],
+    subtract: list[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    if not base or not subtract:
+        return list(base)
+    ordered_sub = sorted((min(s, e), max(s, e)) for s, e in subtract if e > s)
+    remaining: list[tuple[float, float]] = []
+    for b_start, b_end in base:
+        if b_end <= b_start:
+            continue
+        cur_start = b_start
+        for s_start, s_end in ordered_sub:
+            if s_end <= cur_start:
+                continue
+            if s_start >= b_end:
+                break
+            if s_start > cur_start:
+                remaining.append((cur_start, s_start))
+            cur_start = max(cur_start, s_end)
+            if cur_start >= b_end:
+                break
+        if cur_start < b_end:
+            remaining.append((cur_start, b_end))
+    return remaining
+
+
+def _carve_uncovered_candidate(
+    candidate: LanguageSegment,
+    covered_spans: list[tuple[float, float]],
+    *,
+    pad: float = 0.05,
+) -> list[LanguageSegment]:
+    if not covered_spans:
+        return [candidate]
+
+    padded = [(cs - pad, ce + pad) for cs, ce in covered_spans]
+    words = [
+        (float(ws), float(we), str(wt).strip())
+        for ws, we, wt in candidate.words
+        if str(wt).strip()
+    ]
+    if len(words) > 1:
+        kept_words: list[tuple[float, float, str]] = []
+        for ws, we, wt in words:
+            mid = 0.5 * (ws + we)
+            if any(ps <= mid <= pe for ps, pe in padded):
+                continue
+            kept_words.append((ws, we, wt))
+        if not kept_words:
+            return []
+        carved = LanguageSegment(
+            language=candidate.language,
+            start=kept_words[0][0],
+            end=max(kept_words[0][0], kept_words[-1][1]),
+            text=" ".join(w[2] for w in kept_words).strip(),
+            confidence=candidate.confidence,
+            words=kept_words,
+        )
+        return _split_candidate_chunks(carved)
+
+    # Single-word / unsplit stub segment: keep substantial uncovered tails.
+    duration = max(0.01, candidate.end - candidate.start)
+    leftovers = _subtract_intervals([(candidate.start, candidate.end)], padded)
+    results: list[LanguageSegment] = []
+    for ls, le in leftovers:
+        span = le - ls
+        if span >= 0.5 and span > 0.35 * duration:
+            results.append(
+                LanguageSegment(
+                    language=candidate.language,
+                    start=ls,
+                    end=le,
+                    text=candidate.text.strip(),
+                    confidence=candidate.confidence,
+                    words=[(ls, le, candidate.text.strip())],
+                )
+            )
+    return results
 
 
 def _overlapping(a: LanguageSegment, b: LanguageSegment) -> bool:
@@ -966,23 +1191,167 @@ def _merge_language_segments(
     candidates: list[LanguageSegment],
 ) -> list[LanguageSegment]:
     scored: list[tuple[float, LanguageSegment]] = []
-    for candidate in candidates:
-        text = candidate.text.strip()
+    for raw_candidate in candidates:
+        text = raw_candidate.text.strip()
         if not text:
             continue
-        ratio = _script_ratio(text, candidate.language)
+        ratio = _script_ratio(text, raw_candidate.language)
         if any(char.isalpha() for char in text) and ratio < 0.2:
             continue
-        scored.append((candidate.confidence + 2.0 * ratio, candidate))
+        for chunk in _split_candidate_chunks(raw_candidate):
+            chunk_text = chunk.text.strip()
+            if not chunk_text:
+                continue
+            chunk_ratio = _script_ratio(chunk_text, chunk.language)
+            if any(char.isalpha() for char in chunk_text) and chunk_ratio < 0.2:
+                continue
+            scored.append((chunk.confidence + 2.0 * chunk_ratio, chunk))
 
     scored.sort(key=lambda item: item[0], reverse=True)
     selected: list[LanguageSegment] = []
+    covered_spans: list[tuple[float, float]] = []
     for _score, candidate in scored:
-        if any(_overlapping(candidate, other) for other in selected):
+        if not any(_overlapping(candidate, other) for other in selected):
+            selected.append(candidate)
+            covered_spans.append((candidate.start, candidate.end))
             continue
-        selected.append(candidate)
+        # Never discard an entire segment because part of it overlapped another:
+        # carve out only the already-covered words and keep uncovered portions.
+        for remainder in _carve_uncovered_candidate(candidate, covered_spans):
+            if any(_overlapping(remainder, other) for other in selected):
+                continue
+            selected.append(remainder)
+            covered_spans.append((remainder.start, remainder.end))
+
     selected.sort(key=lambda item: item.start)
     return selected
+
+
+def _detect_speech_regions(
+    wav_path: Path,
+    duration: float | None = None,
+    *,
+    noise_db: float = _SPEECH_DETECT_NOISE_DB,
+    min_silence: float = _SPEECH_DETECT_MIN_SILENCE,
+) -> list[tuple[float, float]]:
+    if not wav_path.is_file():
+        return []
+    total_duration = (
+        float(duration)
+        if duration is not None and duration > 0
+        else _wav_duration(wav_path)
+    )
+    if total_duration <= 0:
+        return []
+
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-nostats",
+        "-i",
+        str(wav_path),
+        "-af",
+        f"silencedetect=noise={noise_db}dB:d={min_silence}",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except OSError:
+        return []
+
+    silences: list[tuple[float, float]] = []
+    current_start: float | None = None
+    for line in (proc.stderr or "").splitlines():
+        if "silence_start:" in line:
+            try:
+                current_start = float(line.split("silence_start:", 1)[1].strip().split()[0])
+            except (IndexError, ValueError):
+                current_start = None
+        elif "silence_end:" in line:
+            try:
+                end_val = float(line.split("silence_end:", 1)[1].strip().split()[0])
+            except (IndexError, ValueError):
+                continue
+            start_val = current_start if current_start is not None else 0.0
+            silences.append((max(0.0, start_val), min(total_duration, end_val)))
+            current_start = None
+    if current_start is not None and current_start < total_duration:
+        silences.append((max(0.0, current_start), total_duration))
+
+    speech = _subtract_intervals([(0.0, total_duration)], silences)
+    return [
+        (round(s, 3), round(e, 3))
+        for s, e in speech
+        if (e - s) >= 0.2
+    ]
+
+
+def _uncovered_speech_regions(
+    speech_regions: list[tuple[float, float]],
+    covered_spans: list[tuple[float, float]],
+    *,
+    min_gap_seconds: float = _GAP_RETRY_MIN_SECONDS,
+    pad_seconds: float = _GAP_RETRY_PAD_SECONDS,
+) -> list[tuple[float, float]]:
+    if not speech_regions:
+        return []
+    padded = [
+        (max(0.0, s - pad_seconds), e + pad_seconds)
+        for s, e in covered_spans
+        if e > s
+    ]
+    leftovers = _subtract_intervals(speech_regions, padded)
+    return [
+        (round(s, 3), round(e, 3))
+        for s, e in leftovers
+        if (e - s) >= min_gap_seconds
+    ]
+
+
+def _slice_wav(
+    wav_path: Path, start_s: float, end_s: float, out_path: Path
+) -> bool:
+    try:
+        with wave.open(str(wav_path), "rb") as reader:
+            params = reader.getparams()
+            sr = reader.getframerate()
+            nframes = reader.getnframes()
+            start_frame = max(0, min(nframes, int(round(start_s * sr))))
+            end_frame = max(start_frame, min(nframes, int(round(end_s * sr))))
+            if end_frame <= start_frame:
+                return False
+            reader.setpos(start_frame)
+            frames = reader.readframes(end_frame - start_frame)
+        with wave.open(str(out_path), "wb") as writer:
+            writer.setparams(params)
+            writer.writeframes(frames)
+        return True
+    except (OSError, wave.Error):
+        return False
+
+
+def _offset_language_segment(
+    seg: LanguageSegment, offset_s: float
+) -> LanguageSegment:
+    return LanguageSegment(
+        language=seg.language,
+        start=round(seg.start + offset_s, 3),
+        end=round(seg.end + offset_s, 3),
+        text=seg.text,
+        confidence=seg.confidence,
+        words=[
+            (round(ws + offset_s, 3), round(we + offset_s, 3), wt)
+            for ws, we, wt in seg.words
+        ],
+    )
 
 
 def transcribe_languages(
@@ -992,47 +1361,128 @@ def transcribe_languages(
     *,
     transcriber: Transcriber | None = None,
     language_passes_out: dict[str, list[dict[str, object]]] | None = None,
+    diagnostics_out: dict[str, object] | None = None,
 ) -> Transcript:
     selected = list(dict.fromkeys(languages or ["en"]))
     candidates: list[LanguageSegment] = []
+    pass_stats: dict[str, dict[str, object]] = {}
+    speech_regions: list[tuple[float, float]] = []
+    retried_gaps = 0
+    recovered_gap_segments = 0
+
     if transcriber is not None:
         for language in selected:
             lang_segments = _transcriber_language_segments(
                 transcriber(wav_path, language), language
             )
-            if language_passes_out is not None and len(selected) > 1:
-                language_passes_out[language] = [
-                    {
-                        "start": round(seg.start, 3),
-                        "end": round(seg.end, 3),
-                        "text": seg.text.strip(),
-                    }
-                    for seg in lang_segments
-                    if seg.text.strip()
-                ]
+            pass_stats[language] = {
+                "segments": len(lang_segments),
+                "covered_seconds": _covered_seconds(
+                    [(seg.start, seg.end) for seg in lang_segments]
+                ),
+            }
+            if language_passes_out is not None:
+                language_passes_out[language] = _serialize_language_pass(lang_segments)
             candidates.extend(lang_segments)
     else:
         with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
             asr_wav = _normalize_for_transcription(
-                wav_path, Path(tmp) / "transcribe_norm.wav"
+                wav_path, tmp_dir / "transcribe_norm.wav"
             )
+            try:
+                asr_duration = _wav_duration(asr_wav)
+            except (OSError, wave.Error):
+                asr_duration = 0.0
+            speech_regions = (
+                _detect_speech_regions(asr_wav, asr_duration)
+                if asr_duration > 0
+                else []
+            )
+            per_lang_segments: dict[str, list[LanguageSegment]] = {
+                lang: [] for lang in selected
+            }
             for language in selected:
                 lang_segments = _transcribe_language(
                     asr_wav, language, arabic_dialect
                 )
-                if language_passes_out is not None and len(selected) > 1:
-                    language_passes_out[language] = [
-                        {
-                            "start": round(seg.start, 3),
-                            "end": round(seg.end, 3),
-                            "text": seg.text.strip(),
-                        }
-                        for seg in lang_segments
-                        if seg.text.strip()
-                    ]
+                per_lang_segments[language].extend(lang_segments)
+                pass_stats[language] = {
+                    "segments": len(lang_segments),
+                    "covered_seconds": _covered_seconds(
+                        [(seg.start, seg.end) for seg in lang_segments]
+                    ),
+                }
                 candidates.extend(lang_segments)
 
+            # Retry any uncovered speech regions (> 1s) in isolation in all selected languages.
+            if speech_regions and asr_duration > 0:
+                initial_kept = (
+                    candidates
+                    if len(selected) == 1
+                    else _merge_language_segments(candidates)
+                )
+                uncovered = _uncovered_speech_regions(
+                    speech_regions,
+                    [(seg.start, seg.end) for seg in initial_kept],
+                )
+                for gap_idx, (gap_start, gap_end) in enumerate(
+                    uncovered[:_GAP_RETRY_MAX_COUNT]
+                ):
+                    slice_start = max(0.0, gap_start - _GAP_RETRY_PAD_SECONDS)
+                    slice_end = min(asr_duration, gap_end + _GAP_RETRY_PAD_SECONDS)
+                    slice_path = tmp_dir / f"gap_{gap_idx}.wav"
+                    if not _slice_wav(asr_wav, slice_start, slice_end, slice_path):
+                        continue
+                    retried_gaps += 1
+                    for language in selected:
+                        try:
+                            retry_segs = _transcribe_language(
+                                slice_path, language, arabic_dialect
+                            )
+                        except Exception:
+                            logger.exception(
+                                "gap retry transcription failed for %s [%.2f-%.2f]",
+                                language,
+                                slice_start,
+                                slice_end,
+                            )
+                            continue
+                        for rseg in retry_segs:
+                            shifted = _offset_language_segment(rseg, slice_start)
+                            per_lang_segments[language].append(shifted)
+                            candidates.append(shifted)
+                            recovered_gap_segments += 1
+
+            if language_passes_out is not None:
+                for language in selected:
+                    per_lang_segments[language].sort(key=lambda s: s.start)
+                    language_passes_out[language] = _serialize_language_pass(
+                        per_lang_segments[language]
+                    )
+
     if not candidates:
+        if diagnostics_out is not None:
+            diagnostics_out.update(
+                {
+                    "passes": pass_stats,
+                    "merged_segments": 0,
+                    "merged_covered_seconds": 0.0,
+                    "speech_seconds": _covered_seconds(speech_regions),
+                    "retried_gaps": retried_gaps,
+                    "recovered_gap_segments": recovered_gap_segments,
+                    "speech_regions": [
+                        [round(s, 3), round(e, 3)] for s, e in speech_regions
+                    ],
+                }
+            )
+        logger.info(
+            "transcription_worker passes=%s merged_segments=0 merged_covered_s=0.0 speech_s=%.2f retried_gaps=%d recovered=%d",
+            pass_stats,
+            _covered_seconds(speech_regions),
+            retried_gaps,
+            recovered_gap_segments,
+        )
         return Transcript(speakers=[], segments=[])
 
     kept = (
@@ -1040,6 +1490,31 @@ def transcribe_languages(
         if len(selected) == 1
         else _merge_language_segments(candidates)
     )
+    merged_covered = _covered_seconds([(seg.start, seg.end) for seg in kept])
+    if diagnostics_out is not None:
+        diagnostics_out.update(
+            {
+                "passes": pass_stats,
+                "merged_segments": len(kept),
+                "merged_covered_seconds": merged_covered,
+                "speech_seconds": _covered_seconds(speech_regions),
+                "retried_gaps": retried_gaps,
+                "recovered_gap_segments": recovered_gap_segments,
+                "speech_regions": [
+                    [round(s, 3), round(e, 3)] for s, e in speech_regions
+                ],
+            }
+        )
+    logger.info(
+        "transcription_worker passes=%s merged_segments=%d merged_covered_s=%.2f speech_s=%.2f retried_gaps=%d recovered=%d",
+        pass_stats,
+        len(kept),
+        merged_covered,
+        _covered_seconds(speech_regions),
+        retried_gaps,
+        recovered_gap_segments,
+    )
+
     words = [
         TranscriptSegment(
             speaker="SPEAKER_01",
@@ -1057,9 +1532,6 @@ def transcribe_languages(
         speakers=["SPEAKER_01"] if words else [],
         segments=words,
     )
-
-
-MERGE_PAUSE_SECONDS = 0.6
 
 
 def merge_words(transcript: Transcript) -> Transcript:
@@ -1678,6 +2150,7 @@ def _run_handler(
 
         transcript = Transcript(speakers=[], segments=[])
         language_passes: dict[str, list[dict[str, object]]] = {}
+        transcription_diagnostics: dict[str, object] = {}
         if config.transcribe:
             _progress(job, "transcribe", 40)
             transcript = transcribe_languages(
@@ -1686,6 +2159,7 @@ def _run_handler(
                 config.arabic_dialect,
                 transcriber=transcriber,
                 language_passes_out=language_passes,
+                diagnostics_out=transcription_diagnostics,
             )
             transcript = assign_speakers(transcript, turns)
             transcript = merge_words(transcript)
@@ -1816,6 +2290,11 @@ def _run_handler(
     }
     if language_passes:
         result_payload["language_passes"] = language_passes
+    if transcription_diagnostics:
+        speech_regions = transcription_diagnostics.pop("speech_regions", None)
+        if speech_regions:
+            result_payload["speech_regions"] = speech_regions
+        result_payload["transcription_diagnostics"] = transcription_diagnostics
     return result_payload
 
 

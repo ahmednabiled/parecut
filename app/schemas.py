@@ -110,6 +110,7 @@ class JobRead(BaseModel):
     speaker_roles: dict[str, SpeakerRole]
     stage_states: dict[str, StageState]
     error_code: str | None = None
+    warnings: list[dict[str, object]] = Field(default_factory=list)
     created_at: datetime
     started_at: datetime | None = None
     completed_at: datetime | None = None
@@ -264,6 +265,21 @@ def to_profile_read(profile) -> ProfileRead:
     )
 
 
+def _extract_job_warnings(stage_states: dict | None) -> list[dict[str, object]]:
+    if not isinstance(stage_states, dict):
+        return []
+    warnings: list[dict[str, object]] = []
+    for state in stage_states.values():
+        if not isinstance(state, dict):
+            continue
+        raw = state.get("warnings")
+        if isinstance(raw, list):
+            for entry in raw:
+                if isinstance(entry, dict):
+                    warnings.append(entry)
+    return warnings
+
+
 def to_job_read(job, artifacts=()) -> JobRead:
     return JobRead(
         id=job.id,
@@ -281,6 +297,7 @@ def to_job_read(job, artifacts=()) -> JobRead:
         speaker_roles=job.speaker_roles,
         stage_states=job.stage_states,
         error_code=job.error_code,
+        warnings=_extract_job_warnings(job.stage_states),
         created_at=job.created_at,
         started_at=job.started_at,
         completed_at=job.completed_at,
