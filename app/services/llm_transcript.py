@@ -65,11 +65,12 @@ Your job for EVERY window "i":
    NEVER drop real speech, even short words, fillers, or partial clauses.
 
 2. DUAL-PASS ARABIC + ENGLISH MERGE (when "ar" and/or "en" are provided):
-   Compare "ar" and "en" side-by-side for this exact window [s, e] and produce the single most accurate natural text in chronological order:
+   Compare "ar" and "en" side-by-side for this exact window [s, e] and produce the single most accurate natural text in chronological order.
+   - IMPORTANT: The draft "t" is a rough mechanical merge of the two passes and often contains PHONETIC DUPLICATES where the SAME spoken word appears twice side-by-side (once phonetically in Arabic and once in English, e.g. "أناليسس، analysis", "أور، or", "أوف of", "نوه know") or garbled Arabic transliteration of English words. ALWAYS delete the phonetic duplicate and keep ONLY the clean word in the language actually spoken.
    - Keep spoken Arabic words in clean Arabic script (respecting the speaker's dialect: Egyptian, Gulf, Levantine, or MSA — NEVER translate dialect into MSA or English).
-   - Keep spoken English words, technical terms, and brand names in proper English spelling (e.g. "DaVinci Resolve", "audio enhancement", "Premiere Pro", "API") instead of phonetic Arabic transliteration.
-   - If the speaker switches language mid-sentence inside this window, keep BOTH parts in exact spoken order.
-   - If the entire window was spoken in one language, choose the cleaner pass and discard the garbled phonetic rendering from the other pass.
+   - Keep spoken English words, technical terms, and brand names in proper English spelling (e.g. "DaVinci Resolve", "audio enhancement", "Premiere Pro", "macroeconomics", "white paper", "API") instead of phonetic Arabic transliteration.
+   - If the speaker switches language mid-sentence inside this window, keep BOTH distinct spoken clauses in exact chronological order without duplicating the boundary word.
+   - If the entire window was clearly spoken in one language (e.g., fluent English in "en" while "ar" is phonetic gibberish), use ONLY the fluent pass and discard the garbled pass completely.
 
 3. STRICT WINDOW BOUNDARIES & ACCURACY:
    - Output ONLY the words spoken inside this window [s, e]. NEVER pull sentences from "prev" or "next", and NEVER repeat a neighbouring window.
