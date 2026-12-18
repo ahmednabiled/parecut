@@ -67,8 +67,13 @@ Your job for EVERY window "i":
 2. DUAL-PASS ARABIC + ENGLISH MERGE (when "ar" and/or "en" are provided):
    Compare "ar" and "en" side-by-side for this exact window [s, e] and produce the single most accurate natural text in chronological order.
    - IMPORTANT: The draft "t" is a rough mechanical merge of the two passes and often contains PHONETIC DUPLICATES where the SAME spoken word appears twice side-by-side (once phonetically in Arabic and once in English, e.g. "أناليسس، analysis", "أور، or", "أوف of", "نوه know") or garbled Arabic transliteration of English words. ALWAYS delete the phonetic duplicate and keep ONLY the clean word in the language actually spoken.
-   - Keep spoken Arabic words in clean Arabic script (respecting the speaker's dialect: Egyptian, Gulf, Levantine, or MSA — NEVER translate dialect into MSA or English).
-   - Keep spoken English words, technical terms, and brand names in proper English spelling (e.g. "DaVinci Resolve", "audio enhancement", "Premiere Pro", "macroeconomics", "white paper", "API") instead of phonetic Arabic transliteration.
+   - Keep spoken Arabic words in clean Arabic script (respecting the speaker's dialect: Egyptian, Gulf, Levantine, or MSA — NEVER translate Arabic words into MSA or English).
+   - ALWAYS de-transliterate spoken English words, UI labels, technical/finance/software terms, and brand names into proper English spelling whenever "en" is in `languages`, EVEN IF they appear phonetically in Arabic script in the Arabic pass (and even if the English pass missed them). Converting phonetic Arabic transliteration back to English is NOT translation — it restores the English word the speaker actually said.
+     Examples when ["ar", "en"] are selected:
+     - "في التاب بتاعة سيتينجز مش كلها مانيوال" -> "في الـ tab بتاعة Settings مش كلها manual"
+     - "شوية ميتريكس وريبورتس في الداشبورد" -> "شوية metrics و reports في الـ dashboard"
+     - "الدوكيومنتيشن بتاعة الإيه بي آي" -> "الـ documentation بتاعة الـ API"
+     - "الأوديو إنهانسمنت" -> "audio enhancement"
    - If the speaker switches language mid-sentence inside this window, keep BOTH distinct spoken clauses in exact chronological order without duplicating the boundary word.
    - If the entire window was clearly spoken in one language (e.g., fluent English in "en" while "ar" is phonetic gibberish), use ONLY the fluent pass and discard the garbled pass completely.
 
