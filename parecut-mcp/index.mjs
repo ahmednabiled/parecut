@@ -414,6 +414,7 @@ async function handleToolCall(name, args = {}) {
         effect: run.effect,
         status: run.status,
         error_code: run.error_code,
+        warnings: run.warnings || [],
         artifacts: (run.artifacts || []).map((a) => ({
           id: a.id,
           kind: a.kind,
@@ -435,6 +436,7 @@ async function handleToolCall(name, args = {}) {
         effect: job.effect,
         status: job.status,
         error_code: job.error_code,
+        warnings: job.warnings || [],
         stage_states: job.stage_states,
         artifacts: artifacts.map((a) => ({
           id: a.id,

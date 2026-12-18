@@ -1132,3 +1132,185 @@ def test_handler_runs_dereverb_before_enhancer_and_skips_when_disabled():
     )
     assert seen_inputs and seen_inputs[0] != dereverbed_audio
 
+
+def test_merge_short_arabic_overlapping_long_english_preserves_rest_of_english():
+    """Cause 1 regression: a short Arabic segment overlapping the start of a 30s English one must not delete the English."""
+    ar_words = [
+        (round(i * 0.7, 2), round(i * 0.7 + 0.6, 2), f"كلمة{i}")
+        for i in range(11)
+    ]  # 0.0 to 7.6s
+    en_words = [
+        (round(3.0 + i * 1.0, 2), round(3.0 + i * 1.0 + 0.8, 2), f"term{i}")
+        for i in range(30)
+    ]  # 3.0 to 32.8s
+    en_tail_words = [
+        (round(34.0 + i * 1.0, 2), round(34.0 + i * 1.0 + 0.8, 2), f"final{i}")
+        for i in range(10)
+    ]  # 34.0 to 43.8s
+
+    candidates = [
+        LanguageSegment(
+            language="ar",
+            start=0.0,
+            end=7.7,
+            text=" ".join(w[2] for w in ar_words),
+            confidence=0.62,
+            words=ar_words,
+        ),
+        LanguageSegment(
+            language="en",
+            start=3.0,
+            end=33.4,
+            text=" ".join(w[2] for w in en_words),
+            confidence=0.60,
+            words=en_words,
+        ),
+        LanguageSegment(
+            language="en",
+            start=34.0,
+            end=44.1,
+            text=" ".join(w[2] for w in en_tail_words),
+            confidence=0.65,
+            words=en_tail_words,
+        ),
+    ]
+    selected = _merge_language_segments(candidates)
+    joined = " ".join(seg.text for seg in selected)
+    assert "كلمة0" in joined
+    # Uncovered English words between 8s and 32s MUST survive
+    assert "term10" in joined
+    assert "term20" in joined
+    assert "term29" in joined
+    assert "final0" in joined
+
+
+def test_merge_high_confidence_long_english_preserves_non_overlapping_arabic():
+    """Reverse direction of Cause 1: high-confidence English starting at 3.0s must not delete Arabic from 0 to 3.0s."""
+    ar_words = [
+        (0.0, 0.7, "مرحبا"),
+        (0.8, 1.5, "يا"),
+        (1.6, 2.4, "جماعة"),
+        (3.5, 4.5, "كلمة"),
+        (5.0, 6.5, "تانية"),
+    ]
+    en_words = [
+        (round(3.0 + i * 1.0, 2), round(3.0 + i * 1.0 + 0.8, 2), f"word{i}")
+        for i in range(30)
+    ]
+    candidates = [
+        LanguageSegment(
+            language="ar",
+            start=0.0,
+            end=7.7,
+            text=" ".join(w[2] for w in ar_words),
+            confidence=0.62,
+            words=ar_words,
+        ),
+        LanguageSegment(
+            language="en",
+            start=3.0,
+            end=33.4,
+            text=" ".join(w[2] for w in en_words),
+            confidence=0.66,
+            words=en_words,
+        ),
+    ]
+    selected = _merge_language_segments(candidates)
+    joined = " ".join(seg.text for seg in selected)
+    assert "مرحبا" in joined
+    assert "جماعة" in joined
+    assert "word0" in joined
+    assert "word29" in joined
+
+
+def test_match_source_segment_matches_by_time_overlap_not_index():
+    from runpod_app.worker import _match_source_segment
+
+    raw_segments = [
+        {"start": 0.0, "end": 10.0, "avg_logprob": -0.2},
+        {"start": 10.5, "end": 20.0, "avg_logprob": -0.9},
+    ]
+    # Suppose alignment split the first segment into 3 sentences; index 2 still overlaps raw_segments[0]
+    aligned_third = {"start": 6.5, "end": 9.8, "text": "third sentence of first block"}
+    matched = _match_source_segment(aligned_third, raw_segments)
+    assert matched is raw_segments[0]
+
+
+def test_transcribe_languages_exports_word_timings_and_retries_uncovered_gap(
+    tmp_path, monkeypatch
+):
+    src = tmp_path / "working.wav"
+    src.write_bytes(make_wav(10.0))
+
+    calls: list[tuple[str, float]] = []
+
+    def fake_normalize(input_path: Path, output_path: Path) -> Path:
+        output_path.write_bytes(input_path.read_bytes())
+        return output_path
+
+    def fake_detect_speech(wav_path: Path, duration: float | None = None):
+        return [(0.5, 2.5), (4.0, 8.0)]
+
+    def fake_transcribe_lang(
+        wav_path: Path, language: str, dialect: str | None = None
+    ) -> list[LanguageSegment]:
+        with wave.open(str(wav_path), "rb") as reader:
+            dur = reader.getnframes() / reader.getframerate()
+        calls.append((language, round(dur, 1)))
+        if dur > 8.0:
+            # Initial pass misses the 4.0-8.0s speech region completely
+            if language == "ar":
+                return [
+                    LanguageSegment(
+                        language="ar",
+                        start=0.5,
+                        end=2.5,
+                        text="أهلا بكم",
+                        confidence=0.85,
+                        words=[(0.5, 1.4, "أهلا"), (1.5, 2.5, "بكم")],
+                    )
+                ]
+            return []
+        # Gap retry slice (~4.5s) recovers English speech
+        if language == "en":
+            return [
+                LanguageSegment(
+                    language="en",
+                    start=0.3,
+                    end=3.5,
+                    text="recovered english speech",
+                    confidence=0.82,
+                    words=[
+                        (0.3, 1.2, "recovered"),
+                        (1.3, 2.3, "english"),
+                        (2.4, 3.5, "speech"),
+                    ],
+                )
+            ]
+        return []
+
+    monkeypatch.setattr("runpod_app.worker._normalize_for_transcription", fake_normalize)
+    monkeypatch.setattr("runpod_app.worker._detect_speech_regions", fake_detect_speech)
+    monkeypatch.setattr("runpod_app.worker._transcribe_language", fake_transcribe_lang)
+
+    passes: dict[str, list[dict[str, object]]] = {}
+    diag: dict[str, object] = {}
+    transcript = transcribe_languages(
+        src,
+        ["ar", "en"],
+        "egyptian",
+        language_passes_out=passes,
+        diagnostics_out=diag,
+    )
+
+    assert diag["retried_gaps"] == 1
+    assert diag["recovered_gap_segments"] == 1
+    assert "ar" in passes and "en" in passes
+    assert passes["ar"][0]["words"] == [[0.5, 1.4, "أهلا"], [1.5, 2.5, "بكم"]]
+    assert len(passes["en"][0]["words"]) == 3
+    joined = " ".join(seg.text for seg in transcript.segments)
+    assert "أهلا" in joined
+    assert "recovered" in joined
+    assert "speech" in joined
+
+

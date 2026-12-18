@@ -3,7 +3,10 @@ import json
 import httpx
 
 from app.config import Settings
-from app.services.llm_transcript import refine_transcript_with_deepseek
+from app.services.llm_transcript import (
+    compute_uncovered_speech_warnings,
+    refine_transcript_with_deepseek,
+)
 from parecut_engine.schemas import Transcript, TranscriptSegment, TranscriptWord
 
 
@@ -131,3 +134,396 @@ async def test_deepseek_falls_back_cleanly_on_api_error():
         )
 
     assert result == original
+
+
+async def test_long_pass_segment_across_five_rows_sends_only_window_words():
+    """Cause 3 regression: one 35-word segment spanning 5 rows must only send each row its own words."""
+    captured_payload: dict = {}
+
+    words_35 = [f"word{i}" for i in range(1, 36)]
+    pass_words = [
+        [round(i * 1.0, 2), round(i * 1.0 + 0.8, 2), tok]
+        for i, tok in enumerate(words_35)
+    ]
+    rows = []
+    for row_idx in range(5):
+        slice_words = pass_words[row_idx * 7 : (row_idx + 1) * 7]
+        rows.append(
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=slice_words[0][0],
+                end=slice_words[-1][1],
+                text=" ".join(w[2] for w in slice_words),
+                words=[
+                    TranscriptWord(start=w[0], end=w[1], text=w[2])
+                    for w in slice_words
+                ],
+            )
+        )
+    transcript = Transcript(speakers=["SPEAKER_01"], segments=rows)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_payload.update(json.loads(body["messages"][1]["content"]))
+        segs = [
+            {"i": seg["i"], "t": seg["en"], "drop": False}
+            for seg in captured_payload["segments"]
+        ]
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": json.dumps({"segments": segs})}}]},
+        )
+
+    settings = Settings(_env_file=None, deepseek_api_key="sk-test")
+    # Test BOTH new word-timed pass format and legacy segment-only pass format
+    for language_passes in (
+        {
+            "en": [
+                {
+                    "start": 0.0,
+                    "end": 34.8,
+                    "text": " ".join(words_35),
+                    "confidence": 0.88,
+                    "words": pass_words,
+                }
+            ]
+        },
+        {
+            "en": [
+                {
+                    "start": 0.0,
+                    "end": 34.8,
+                    "text": " ".join(words_35),
+                }
+            ]
+        },
+    ):
+        captured_payload.clear()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            refined = await refine_transcript_with_deepseek(
+                transcript,
+                languages=["ar", "en"],
+                arabic_dialect="egyptian",
+                settings=settings,
+                language_passes=language_passes,
+                client=client,
+            )
+
+        assert len(captured_payload["segments"]) == 5
+        for row_item in captured_payload["segments"]:
+            en_tokens = row_item["en"].split()
+            assert len(en_tokens) <= 10, f"Row received too many words: {len(en_tokens)}"
+        # No two rows should have identical text
+        texts = [seg.text for seg in refined.segments]
+        assert len(set(texts)) == 5
+
+
+async def test_llm_dropping_real_speech_falls_back_to_raw_while_boilerplate_drops():
+    transcript = Transcript(
+        speakers=["SPEAKER_01"],
+        segments=[
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=0.5,
+                end=4.0,
+                text="We need clear audio without background hiss.",
+            ),
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=4.5,
+                end=6.0,
+                text="اشتركوا في القناة",
+            ),
+        ],
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        # LLM erroneously tries to drop BOTH rows
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "segments": [
+                                        {"i": 0, "t": "", "drop": True},
+                                        {"i": 1, "t": "", "drop": True},
+                                    ]
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    settings = Settings(_env_file=None, deepseek_api_key="sk-test")
+    diag: dict = {}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        refined = await refine_transcript_with_deepseek(
+            transcript,
+            languages=["ar", "en"],
+            arabic_dialect="egyptian",
+            settings=settings,
+            client=client,
+            diagnostics_out=diag,
+        )
+
+    assert len(refined.segments) == 1
+    assert refined.segments[0].text == "We need clear audio without background hiss."
+    assert diag["dropped_rows"] == 1
+    assert diag["fallback_reasons"]["dropped_real_speech"] == 1
+
+
+async def test_llm_guardrails_reject_neighbour_repeat_impossible_rate_and_missing_row():
+    transcript = Transcript(
+        speakers=["SPEAKER_01"],
+        segments=[
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=0.0,
+                end=4.0,
+                text="First sentence about project timelines and goals.",
+            ),
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=4.5,
+                end=8.5,
+                text="Second sentence discussing budget and hardware.",
+            ),
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=9.0,
+                end=11.0,
+                text="Third short sentence here.",
+            ),
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=11.5,
+                end=14.0,
+                text="Fourth sentence left out by model.",
+            ),
+        ],
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "segments": [
+                                        {
+                                            "i": 0,
+                                            "t": "First sentence about project timelines and goals.",
+                                            "drop": False,
+                                        },
+                                        # Repeats neighbour row 0 instead of row 1
+                                        {
+                                            "i": 1,
+                                            "t": "First sentence about project timelines and goals.",
+                                            "drop": False,
+                                        },
+                                        # Impossible speaking rate: 25 words in 2.0s (12.5 wps)
+                                        {
+                                            "i": 2,
+                                            "t": " ".join(f"extra{i}" for i in range(25)),
+                                            "drop": False,
+                                        },
+                                        # Row 3 intentionally omitted
+                                    ]
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    settings = Settings(_env_file=None, deepseek_api_key="sk-test")
+    diag: dict = {}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        refined = await refine_transcript_with_deepseek(
+            transcript,
+            languages=["ar", "en"],
+            arabic_dialect="egyptian",
+            settings=settings,
+            client=client,
+            diagnostics_out=diag,
+        )
+
+    assert [seg.text for seg in refined.segments] == [
+        "First sentence about project timelines and goals.",
+        "Second sentence discussing budget and hardware.",
+        "Third short sentence here.",
+        "Fourth sentence left out by model.",
+    ]
+    assert diag["fallback_reasons"]["neighbour_repeat"] == 1
+    assert diag["fallback_reasons"]["speaking_rate"] == 1
+    assert diag["fallback_reasons"]["missing"] == 1
+
+
+async def test_uncovered_pass_region_is_recovered_and_sent_to_llm():
+    """Cause 2 regression: if transcript.segments missed a region present in language_passes, recover it."""
+    transcript = Transcript(
+        speakers=["SPEAKER_01"],
+        segments=[
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=0.0,
+                end=3.0,
+                text="أهلا بكم جميعا",
+            ),
+        ],
+    )
+    language_passes = {
+        "ar": [{"start": 0.0, "end": 3.0, "text": "أهلا بكم جميعا"}],
+        "en": [
+            {
+                "start": 4.0,
+                "end": 9.0,
+                "text": "This English part was missed before",
+                "confidence": 0.85,
+                "words": [
+                    [4.0, 4.7, "This"],
+                    [4.8, 5.6, "English"],
+                    [5.7, 6.4, "part"],
+                    [6.5, 7.2, "was"],
+                    [7.3, 8.1, "missed"],
+                    [8.2, 9.0, "before"],
+                ],
+            }
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        payload = json.loads(body["messages"][1]["content"])
+        assert len(payload["segments"]) == 2
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "segments": [
+                                        {"i": 0, "t": "أهلاً بكم جميعاً", "drop": False},
+                                        {
+                                            "i": 1,
+                                            "t": "This English part was missed before.",
+                                            "drop": False,
+                                        },
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    settings = Settings(_env_file=None, deepseek_api_key="sk-test")
+    diag: dict = {}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        refined = await refine_transcript_with_deepseek(
+            transcript,
+            languages=["ar", "en"],
+            arabic_dialect="egyptian",
+            settings=settings,
+            language_passes=language_passes,
+            client=client,
+            diagnostics_out=diag,
+        )
+
+    assert diag["recovered_gap_rows"] == 1
+    assert len(refined.segments) == 2
+    assert "This English part was missed before." in refined.segments[1].text
+
+
+async def test_mid_sentence_code_switching_keeps_both_parts_in_order():
+    transcript = Transcript(
+        speakers=["SPEAKER_01"],
+        segments=[
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=1.0,
+                end=5.0,
+                text="احنا هنشغل الكلاود بايبلاين دلوقتي",
+            )
+        ],
+    )
+    language_passes = {
+        "ar": [{"start": 1.0, "end": 5.0, "text": "احنا هنشغل الكلاود بايبلاين دلوقتي"}],
+        "en": [{"start": 2.4, "end": 4.0, "text": "cloud pipeline"}],
+    }
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "segments": [
+                                        {
+                                            "i": 0,
+                                            "t": "إحنا هنشغل الـ cloud pipeline دلوقتي",
+                                            "drop": False,
+                                        }
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    settings = Settings(_env_file=None, deepseek_api_key="sk-test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        refined = await refine_transcript_with_deepseek(
+            transcript,
+            languages=["ar", "en"],
+            arabic_dialect="egyptian",
+            settings=settings,
+            language_passes=language_passes,
+            client=client,
+        )
+
+    assert len(refined.segments) == 1
+    assert refined.segments[0].text == "إحنا هنشغل الـ cloud pipeline دلوقتي"
+
+
+def test_compute_uncovered_speech_warnings_reports_gaps_over_one_second():
+    transcript = Transcript(
+        speakers=["SPEAKER_01"],
+        segments=[
+            TranscriptSegment(speaker="SPEAKER_01", start=0.0, end=5.0, text="Opening."),
+            TranscriptSegment(speaker="SPEAKER_01", start=20.0, end=25.0, text="Closing."),
+        ],
+    )
+    warnings = compute_uncovered_speech_warnings(
+        [[0.0, 5.0], [8.0, 15.0], [20.0, 25.0]],
+        transcript,
+    )
+    assert len(warnings) == 1
+    assert warnings[0]["code"] == "uncovered_speech"
+    assert warnings[0]["uncovered_seconds"] == 7.0
+    assert warnings[0]["ranges"] == [{"start": 8.0, "end": 15.0}]
+
+    # Covered speech produces no warning
+    assert (
+        compute_uncovered_speech_warnings([[0.0, 5.0], [20.0, 25.0]], transcript)
+        == []
+    )

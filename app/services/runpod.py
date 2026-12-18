@@ -15,7 +15,10 @@ from app.events import EventBroker
 from app.models import CreditLedger, Job, JobArtifact, UserProfile, utcnow
 from app.renderers import build_cut_plan, render_rough_cut_md, render_transcript
 from app.services.credits import add_ledger_entry, refund_amount_for_job
-from app.services.llm_transcript import refine_transcript_with_deepseek
+from app.services.llm_transcript import (
+    compute_uncovered_speech_warnings,
+    refine_transcript_with_deepseek,
+)
 from app.services.pipeline import AUDIO_ARTIFACTS
 from app.services.stages import STAGE_ORDER, enabled_stages
 from app.storage import ObjectStorage
@@ -535,7 +538,7 @@ class RunpodPipelineRunner:
                         existing.size_bytes = int(raw.get("size_bytes") or 0)
                         session.add(existing)
 
-            if config.transcribe and self._settings.is_deepseek_enabled():
+            if config.transcribe:
                 await self._refine_transcript_artifacts(session, job, config, output)
 
             job.status = "completed"
@@ -596,19 +599,47 @@ class RunpodPipelineRunner:
 
             raw_bytes = await self._storage.get(canonical.r2_key)
             original = Transcript.model_validate_json(raw_bytes)
-            if not original.segments:
-                return
 
             language_passes = (
                 output.get("language_passes") if isinstance(output, dict) else None
             )
-            refined = await refine_transcript_with_deepseek(
-                original,
-                languages=list(config.transcription_languages),
-                arabic_dialect=config.arabic_dialect,
-                settings=self._settings,
-                language_passes=language_passes,
+            speech_regions = (
+                output.get("speech_regions") if isinstance(output, dict) else None
             )
+            worker_diag = (
+                output.get("transcription_diagnostics")
+                if isinstance(output, dict)
+                else None
+            )
+            if isinstance(worker_diag, dict):
+                logger.info(
+                    "job %s worker transcription_diagnostics=%s", job.id, worker_diag
+                )
+
+            llm_diag: dict[str, Any] = {}
+            refined = original
+            if original.segments or language_passes:
+                refined = await refine_transcript_with_deepseek(
+                    original,
+                    languages=list(config.transcription_languages),
+                    arabic_dialect=config.arabic_dialect,
+                    settings=self._settings,
+                    language_passes=language_passes,
+                    diagnostics_out=llm_diag,
+                )
+
+            warnings = compute_uncovered_speech_warnings(speech_regions, refined)
+            if warnings:
+                states = dict(job.stage_states or {})
+                t_state = dict(states.get("transcribe") or {})
+                t_state["warnings"] = warnings
+                states["transcribe"] = t_state
+                job.stage_states = states
+                session.add(job)
+                logger.warning(
+                    "job %s transcription coverage warnings=%s", job.id, warnings
+                )
+
             if refined.model_dump() == original.model_dump():
                 return
 
