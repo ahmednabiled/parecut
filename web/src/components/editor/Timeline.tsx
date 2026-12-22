@@ -1157,7 +1157,7 @@ function Timeline({
             onPointerUp={endScrub}
           />
 
-          <div className="relative mt-2 h-[20rem] min-h-0 overflow-hidden lg:h-auto lg:flex-1">
+          <div className="relative mt-2 h-[20rem] min-h-0 lg:h-auto lg:flex-1">
             <div
               ref={laneRef}
               className={`absolute inset-0 touch-none select-none overflow-y-auto overflow-x-hidden overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
