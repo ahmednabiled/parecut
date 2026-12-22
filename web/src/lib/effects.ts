@@ -6,6 +6,7 @@ import type {
   StudioChain,
   TranscriptionLanguage,
 } from "../api/types";
+import type { RealtimeStudioParams } from "./studioDsp";
 
 export const DEFAULT_LANGUAGES: TranscriptionLanguage[] = ["en"];
 export const DEFAULT_AUDIO_FORMAT: AudioFormat = "mp3";
@@ -37,8 +38,9 @@ export const ARABIC_DIALECTS: {
   { code: "iraqi", label: "Iraqi" },
 ];
 
-export const DEFAULT_STUDIO: StudioChain = {
-  enabled: true,
+export const DEFAULT_STUDIO: StudioChain & { gain_db: number } = {
+  enabled: false,
+  gain_db: 0,
   highpass_hz: 75,
   gate_enabled: true,
   gate_threshold_db: -40,
@@ -56,12 +58,125 @@ export const DEFAULT_STUDIO: StudioChain = {
   loudness_lufs: -16,
 };
 
+export const DEFAULT_STUDIO_PARAMS: RealtimeStudioParams = {
+  enabled: DEFAULT_STUDIO.enabled,
+  gain_db: DEFAULT_STUDIO.gain_db,
+  highpass_hz: DEFAULT_STUDIO.highpass_hz,
+  body_db: DEFAULT_STUDIO.body_db,
+  mud_db: DEFAULT_STUDIO.mud_db,
+  presence_db: DEFAULT_STUDIO.presence_db,
+  deesser: DEFAULT_STUDIO.deesser,
+  compressor_threshold_db: DEFAULT_STUDIO.compressor_threshold_db,
+  compressor_ratio: DEFAULT_STUDIO.compressor_ratio,
+  compressor_attack_ms: DEFAULT_STUDIO.compressor_attack_ms,
+  compressor_release_ms: DEFAULT_STUDIO.compressor_release_ms,
+  limiter_db: DEFAULT_STUDIO.limiter_db,
+};
+
+export interface StudioPreset {
+  id: "flat" | "natural" | "broadcast" | "podcast_warm" | "heavy_echo";
+  label: string;
+  params: RealtimeStudioParams;
+}
+
+export const STUDIO_PRESETS: StudioPreset[] = [
+  {
+    id: "flat",
+    label: "Flat",
+    params: {
+      enabled: false,
+      gain_db: 0,
+      highpass_hz: 20,
+      body_db: 0,
+      mud_db: 0,
+      presence_db: 0,
+      deesser: 0,
+      compressor_threshold_db: 0,
+      compressor_ratio: 1,
+      compressor_attack_ms: 10,
+      compressor_release_ms: 100,
+      limiter_db: 0,
+    },
+  },
+  {
+    id: "natural",
+    label: "Natural",
+    params: {
+      enabled: true,
+      gain_db: 0,
+      highpass_hz: 75,
+      body_db: 1.5,
+      mud_db: -1.5,
+      presence_db: 1,
+      deesser: 0.25,
+      compressor_threshold_db: -18,
+      compressor_ratio: 2,
+      compressor_attack_ms: 15,
+      compressor_release_ms: 150,
+      limiter_db: -1,
+    },
+  },
+  {
+    id: "broadcast",
+    label: "Broadcast",
+    params: {
+      enabled: true,
+      gain_db: 1,
+      highpass_hz: 80,
+      body_db: 2,
+      mud_db: -2.5,
+      presence_db: 2.5,
+      deesser: 0.4,
+      compressor_threshold_db: -20,
+      compressor_ratio: 3.5,
+      compressor_attack_ms: 8,
+      compressor_release_ms: 120,
+      limiter_db: -1,
+    },
+  },
+  {
+    id: "podcast_warm",
+    label: "Podcast Warm",
+    params: {
+      enabled: true,
+      gain_db: 0.5,
+      highpass_hz: 65,
+      body_db: 3,
+      mud_db: -1.5,
+      presence_db: 1,
+      deesser: 0.3,
+      compressor_threshold_db: -19,
+      compressor_ratio: 3,
+      compressor_attack_ms: 12,
+      compressor_release_ms: 160,
+      limiter_db: -1,
+    },
+  },
+  {
+    id: "heavy_echo",
+    label: "Heavy Echo",
+    params: {
+      enabled: true,
+      gain_db: 0,
+      highpass_hz: 90,
+      body_db: 1.5,
+      mud_db: -3,
+      presence_db: 2,
+      deesser: 0.45,
+      compressor_threshold_db: -22,
+      compressor_ratio: 3.5,
+      compressor_attack_ms: 10,
+      compressor_release_ms: 140,
+      limiter_db: -1,
+    },
+  },
+];
+
 export interface EnhancePreset {
   id: "natural" | "broadcast" | "heavy_echo";
   label: string;
   mix: number;
   dereverb: boolean;
-  studio: StudioChain;
 }
 
 export const ENHANCE_PRESETS: EnhancePreset[] = [
@@ -70,41 +185,18 @@ export const ENHANCE_PRESETS: EnhancePreset[] = [
     label: "Natural",
     mix: 65,
     dereverb: true,
-    studio: {
-      ...DEFAULT_STUDIO,
-      body_db: 1.5,
-      mud_db: -1.5,
-      presence_db: 1.0,
-      gate_threshold_db: -42,
-      gate_range_db: -10,
-      gate_ratio: 1.8,
-      compressor_ratio: 2.0,
-    },
   },
   {
     id: "broadcast",
     label: "Broadcast",
     mix: 75,
     dereverb: true,
-    studio: { ...DEFAULT_STUDIO },
   },
   {
     id: "heavy_echo",
     label: "Heavy Echo",
     mix: 85,
     dereverb: true,
-    studio: {
-      ...DEFAULT_STUDIO,
-      highpass_hz: 85,
-      body_db: 1.5,
-      mud_db: -3.0,
-      presence_db: 2.0,
-      gate_threshold_db: -35,
-      gate_range_db: -18,
-      gate_ratio: 3.0,
-      compressor_threshold_db: -20,
-      compressor_ratio: 3.0,
-    },
   },
 ];
 
@@ -127,10 +219,10 @@ export const EFFECTS: EffectDefinition[] = [
   },
   {
     name: "enhance",
-    label: "Enhance",
+    label: "AI enhancement",
     action: "Apply enhancement",
     description:
-      "De-Reverb strips room echo, Resemble Enhance restores bandwidth at 44.1 kHz, and Studio polish tightens tone and dynamics.",
+      "De-Reverb strips room echo and Resemble Enhance restores bandwidth at 44.1 kHz.",
     producesAudio: true,
   },
   {
