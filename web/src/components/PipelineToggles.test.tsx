@@ -43,6 +43,33 @@ describe("PipelineToggles", () => {
     ).toBeChecked();
   });
 
+  it("renders studio effects after noise reduction, off by default, and toggles studio_chain.enabled", async () => {
+    const onChange = vi.fn();
+    render(<PipelineToggles config={complete} onChange={onChange} />);
+
+    const noise = screen.getByRole("checkbox", { name: /^noise reduction/i });
+    const studio = screen.getByRole("checkbox", { name: /^studio effects/i });
+    const enhance = screen.getByRole("checkbox", { name: /^ai enhancement/i });
+
+    expect(studio).not.toBeChecked();
+    expect(noise.compareDocumentPosition(studio)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(studio.compareDocumentPosition(enhance)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+
+    await userEvent.click(studio);
+
+    expect(onChange).toHaveBeenCalledWith({
+      ...complete,
+      studio_chain: {
+        ...complete.studio_chain,
+        enabled: true,
+      },
+    });
+  });
+
   it("disables rough cut while transcription is off", () => {
     render(
       <PipelineToggles

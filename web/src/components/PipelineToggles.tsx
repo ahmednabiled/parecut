@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import type { PipelineConfig } from "../api/types";
 import Icon from "./Icon";
 
@@ -77,28 +78,60 @@ export default function PipelineToggles({
         {STAGES.map(({ key, title, description }) => {
           const unavailable = disabled || (key === "rough_cut" && !config.transcribe);
           return (
-            <label
-              key={key}
-              className={`flex cursor-pointer items-start gap-3 py-4 ${
-                unavailable ? "cursor-not-allowed opacity-50" : ""
-              }`}
-            >
-              <input
-                type="checkbox"
-                checked={config[key]}
-                disabled={unavailable}
-                onChange={(event) => toggle(key, event.target.checked)}
-                className="mt-0.5 size-4 shrink-0 accent-primary"
-              />
-              <span className="min-w-0">
-                <span className="block text-sm font-medium text-on-surface">
-                  {title}
+            <Fragment key={key}>
+              <label
+                className={`flex cursor-pointer items-start gap-3 py-4 ${
+                  unavailable ? "cursor-not-allowed opacity-50" : ""
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={config[key]}
+                  disabled={unavailable}
+                  onChange={(event) => toggle(key, event.target.checked)}
+                  className="mt-0.5 size-4 shrink-0 accent-primary"
+                />
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium text-on-surface">
+                    {title}
+                  </span>
+                  <span className="mt-1 block text-[13px] leading-5 text-on-surface-variant">
+                    {description}
+                  </span>
                 </span>
-                <span className="mt-1 block text-[13px] leading-5 text-on-surface-variant">
-                  {description}
-                </span>
-              </span>
-            </label>
+              </label>
+              {key === "noise_reduction" ? (
+                <label
+                  className={`flex cursor-pointer items-start gap-3 py-4 ${
+                    disabled ? "cursor-not-allowed opacity-50" : ""
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.studio_chain?.enabled)}
+                    disabled={disabled}
+                    onChange={(event) =>
+                      onChange({
+                        ...config,
+                        studio_chain: {
+                          ...config.studio_chain,
+                          enabled: event.target.checked,
+                        },
+                      })
+                    }
+                    className="mt-0.5 size-4 shrink-0 accent-primary"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-on-surface">
+                      Studio effects
+                    </span>
+                    <span className="mt-1 block text-[13px] leading-5 text-on-surface-variant">
+                      Deterministic volume, EQ, de-esser, compression, and limiting.
+                    </span>
+                  </span>
+                </label>
+              ) : null}
+            </Fragment>
           );
         })}
       </div>

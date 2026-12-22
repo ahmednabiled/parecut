@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { Fragment, memo, useState } from "react";
 import { Link } from "react-router-dom";
 import type {
   ArabicDialect,
@@ -541,51 +541,54 @@ function Inspector({
             const busy = applying === definition.name;
             const locked = busy || applying !== null || running(run);
             return (
-              <EffectRow
-                key={definition.name}
-                definition={definition}
-                durationSeconds={durationSeconds}
-                run={run}
-                busy={busy}
-                disabled={locked}
-                mix={mix}
-                onMix={setMix}
-                dereverb={dereverb}
-                onDereverb={setDereverb}
-                onPreset={applyPreset}
-                languages={languages}
-                onLanguages={toggleLanguage}
-                dialect={dialect}
-                onDialect={setDialect}
-                onApply={(
-                  enhanceMix,
-                  studioSettings,
-                  languageSettings,
-                  arabicDialect,
-                  dereverbSetting,
-                ) =>
-                  onApply(
-                    definition.name,
+              <Fragment key={definition.name}>
+                <EffectRow
+                  definition={definition}
+                  durationSeconds={durationSeconds}
+                  run={run}
+                  busy={busy}
+                  disabled={locked}
+                  mix={mix}
+                  onMix={setMix}
+                  dereverb={dereverb}
+                  onDereverb={setDereverb}
+                  onPreset={applyPreset}
+                  languages={languages}
+                  onLanguages={toggleLanguage}
+                  dialect={dialect}
+                  onDialect={setDialect}
+                  onApply={(
                     enhanceMix,
                     studioSettings,
                     languageSettings,
-                    definition.producesAudio ? audioFormat : undefined,
                     arabicDialect,
                     dereverbSetting,
-                  )
-                }
-              />
+                  ) =>
+                    onApply(
+                      definition.name,
+                      enhanceMix,
+                      studioSettings,
+                      languageSettings,
+                      definition.producesAudio ? audioFormat : undefined,
+                      arabicDialect,
+                      dereverbSetting,
+                    )
+                  }
+                />
+                {definition.name === "noise_reduction" ? (
+                  <StudioEffectsPanel
+                    embedded
+                    params={studioParams}
+                    onChange={onStudioChange}
+                    trackSrc={selectedTrackSrc}
+                    trackLabel={selectedTrackLabel}
+                  />
+                ) : null}
+              </Fragment>
             );
           })}
         </div>
       </section>
-
-      <StudioEffectsPanel
-        params={studioParams}
-        onChange={onStudioChange}
-        trackSrc={selectedTrackSrc}
-        trackLabel={selectedTrackLabel}
-      />
 
       <section className="min-w-0 rounded-xl border border-outline-variant bg-surface-container p-5">
         <h2 className="text-[15px] font-medium text-on-surface">
