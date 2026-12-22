@@ -3,10 +3,22 @@ import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import { formatMediaTime } from "../../lib/format";
+import {
+  clampViewport,
+  clientXToTime,
+  computeMaxZoom,
+  computeRulerTicks,
+  normalizePeaks,
+  panByViewportFraction,
+  timeToViewportX,
+  zoomAtAnchor,
+  type TimelineViewport,
+} from "../../lib/timelineViewport";
 import Icon from "../Icon";
 import type { EditorTrack, ProcessingRun } from "./types";
 
@@ -35,7 +47,11 @@ interface PeaksResponse {
 }
 
 const TRACK_OFFSET = 36;
+const WAVEFORM_HEIGHT = 40;
 const SELECTION_COLOR = "#8ec0ee";
+const EMPTY_PEAKS = new Float32Array(0);
+const DEFAULT_VIEWPORT: TimelineViewport = { zoom: 1, startRatio: 0 };
+const NORMALIZED_PEAKS_CACHE = new WeakMap<number[], Float32Array>();
 
 interface TrackTone {
   wave: string;
@@ -81,54 +97,567 @@ function meterDb(level: number): string {
   return Math.max(-48, 20 * Math.log10(level)).toFixed(0);
 }
 
-const Waveform = memo(function Waveform({
+function formatZoomLabel(zoom: number): string {
+  if (zoom < 1.05) return "1×";
+  if (zoom >= 10) return `${Math.round(zoom)}×`;
+  return `${Number(zoom.toFixed(1))}×`;
+}
+
+function normalizeWheelDelta(delta: number, deltaMode: number): number {
+  if (deltaMode === 1) return delta * 16;
+  if (deltaMode === 2) return delta * 400;
+  return delta;
+}
+
+const WaveformCanvas = memo(function WaveformCanvas({
   peaks,
   tone,
+  width,
+  startRatio,
+  zoom,
 }: {
-  peaks: number[];
+  peaks: Float32Array;
   tone: TrackTone;
+  width: number;
+  startRatio: number;
+  zoom: number;
 }) {
-  if (peaks.length < 2) {
-    return (
-      <div
-        className="absolute inset-x-0 top-1/2 h-px"
-        style={{ backgroundColor: tone.border }}
-      />
-    );
-  }
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const max = Math.max(1e-6, ...peaks);
-  const count = peaks.length;
-  let upper = "";
-  let lower = "";
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const drawWidth = Math.max(1, Math.floor(width));
+    const drawHeight = WAVEFORM_HEIGHT;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const backingWidth = Math.max(1, Math.round(drawWidth * dpr));
+    const backingHeight = Math.max(1, Math.round(drawHeight * dpr));
 
-  for (let index = 0; index < count; index += 1) {
-    const x = (index / (count - 1)) * 1000;
-    const normalized = Math.pow(Math.min(1, peaks[index] / max), 0.72);
-    const y = Math.max(0.7, normalized * 47);
-    upper += `${index === 0 ? "M" : "L"}${x.toFixed(1)},${(50 - y).toFixed(1)} `;
-  }
-  for (let index = count - 1; index >= 0; index -= 1) {
-    const x = (index / (count - 1)) * 1000;
-    const normalized = Math.pow(Math.min(1, peaks[index] / max), 0.72);
-    const y = Math.max(0.7, normalized * 47);
-    lower += `L${x.toFixed(1)},${(50 + y).toFixed(1)} `;
-  }
+    if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
+      canvas.width = backingWidth;
+      canvas.height = backingHeight;
+    }
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, drawWidth, drawHeight);
+
+    const midY = drawHeight * 0.5;
+    if (peaks.length < 2) {
+      ctx.fillStyle = tone.border;
+      ctx.fillRect(0, midY - 0.5, drawWidth, 1);
+      return;
+    }
+
+    const count = peaks.length;
+    const maxIndex = count - 1;
+    const spanRatio = 1 / Math.max(1, zoom);
+    const startFloat = startRatio * maxIndex;
+    const visibleSpan = spanRatio * maxIndex;
+    const endFloat = Math.min(maxIndex, startFloat + visibleSpan);
+    const halfMax = drawHeight * 0.46;
+
+    ctx.fillStyle = tone.wave;
+    ctx.beginPath();
+
+    if (visibleSpan >= drawWidth) {
+      // Bucketed max-peak downsampling: constant O(viewportWidth) draw cost.
+      const step = visibleSpan / drawWidth;
+      for (let x = 0; x < drawWidth; x += 1) {
+        const bStart = Math.max(0, Math.floor(startFloat + x * step));
+        const bEnd = Math.min(
+          count,
+          Math.max(bStart + 1, Math.ceil(startFloat + (x + 1) * step)),
+        );
+        let maxAmp = 0;
+        for (let i = bStart; i < bEnd; i += 1) {
+          const v = peaks[i];
+          if (v > maxAmp) maxAmp = v;
+        }
+        const half = Math.max(0.7, maxAmp * halfMax);
+        ctx.rect(x, midY - half, 1, half * 2);
+      }
+      ctx.fill();
+      return;
+    }
+
+    // Zoomed-in smooth mirrored envelope polygon with one neighbor outside each edge.
+    const iStart = Math.max(0, Math.floor(startFloat) - 1);
+    const iEnd = Math.min(maxIndex, Math.ceil(endFloat) + 1);
+    const denom = Math.max(1e-6, visibleSpan);
+
+    for (let i = iStart; i <= iEnd; i += 1) {
+      const x = ((i - startFloat) / denom) * drawWidth;
+      const half = Math.max(0.7, peaks[i] * halfMax);
+      if (i === iStart) {
+        ctx.moveTo(x, midY - half);
+      } else {
+        ctx.lineTo(x, midY - half);
+      }
+    }
+    for (let i = iEnd; i >= iStart; i -= 1) {
+      const x = ((i - startFloat) / denom) * drawWidth;
+      const half = Math.max(0.7, peaks[i] * halfMax);
+      ctx.lineTo(x, midY + half);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }, [peaks, tone, width, startRatio, zoom]);
 
   return (
-    <svg
-      viewBox="0 0 1000 100"
-      preserveAspectRatio="none"
+    <canvas
+      ref={canvasRef}
       aria-hidden="true"
-      className="absolute inset-0 h-full w-full"
-      style={{ color: tone.wave }}
-    >
-      <path d={`${upper}${lower}Z`} fill="currentColor" />
-    </svg>
+      className="pointer-events-none absolute inset-0 block h-full w-full"
+    />
   );
 });
 
-export default function Timeline({
+const TimeRuler = memo(function TimeRuler({
+  duration,
+  usableWidth,
+  viewport,
+  scrubbing,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+}: {
+  duration: number;
+  usableWidth: number;
+  viewport: TimelineViewport;
+  scrubbing: boolean;
+  onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => void;
+  onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => void;
+  onPointerUp: (event: React.PointerEvent<HTMLDivElement>) => void;
+}) {
+  const ticks = useMemo(
+    () => computeRulerTicks(duration, usableWidth, viewport),
+    [duration, usableWidth, viewport],
+  );
+
+  return (
+    <div
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onLostPointerCapture={onPointerUp}
+      className={`relative h-6 shrink-0 touch-none select-none overflow-hidden border-b border-outline-variant font-mono text-[10px] text-on-surface-variant ${
+        scrubbing ? "cursor-grabbing" : "cursor-pointer"
+      }`}
+    >
+      <div
+        className="relative h-full"
+        style={{ marginLeft: TRACK_OFFSET }}
+      >
+        {ticks.map((tick) => {
+          const percent = tick.ratio * 100;
+          const isNearStart = tick.ratio < 0.03;
+          const isNearEnd = tick.ratio > 0.97;
+          return (
+            <div
+              key={`${tick.major ? "M" : "m"}-${tick.time.toFixed(3)}`}
+              className="pointer-events-none absolute inset-y-0"
+              style={{ left: `${percent}%` }}
+            >
+              {tick.major ? (
+                <span
+                  className={`block whitespace-nowrap leading-none ${
+                    isNearStart
+                      ? "translate-x-0"
+                      : isNearEnd
+                        ? "-translate-x-full"
+                        : "-translate-x-1/2"
+                  }`}
+                >
+                  {tick.label}
+                </span>
+              ) : null}
+              <span
+                className={`absolute bottom-0 left-0 w-px ${
+                  tick.major
+                    ? "h-2 bg-outline"
+                    : "h-1 bg-outline-variant"
+                }`}
+              />
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
+const TrackRow = memo(function TrackRow({
+  track,
+  groupChanged,
+  peaks,
+  peaksError,
+  tone,
+  isMuted,
+  isSelected,
+  isPendingDelete,
+  deleting,
+  waveWidth,
+  startRatio,
+  zoom,
+  onToggleMute,
+  onSelectTrack,
+  onRequestDelete,
+  onCancelDelete,
+  onConfirmDelete,
+}: {
+  track: EditorTrack;
+  groupChanged: boolean;
+  peaks: Float32Array;
+  peaksError: boolean;
+  tone: TrackTone;
+  isMuted: boolean;
+  isSelected: boolean;
+  isPendingDelete: boolean;
+  deleting: boolean;
+  waveWidth: number;
+  startRatio: number;
+  zoom: number;
+  onToggleMute: (id: string) => void;
+  onSelectTrack: (id: string) => void;
+  onRequestDelete: (id: string) => void;
+  onCancelDelete: () => void;
+  onConfirmDelete: (id: string) => void;
+}) {
+  return (
+    <div>
+      {groupChanged ? (
+        <div className="mb-1 mt-3 flex items-center gap-2 first:mt-0">
+          <span
+            className="size-1.5 rounded-full"
+            style={{ backgroundColor: tone.wave }}
+          />
+          <p className="text-[10px] font-medium uppercase tracking-[0.08em] text-on-surface-variant">
+            {track.group}
+          </p>
+        </div>
+      ) : null}
+      <div className="flex items-center gap-2 py-1">
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleMute(track.id);
+          }}
+          aria-label={`${isMuted ? "Unmute" : "Mute"} ${track.label}`}
+          className="grid size-7 shrink-0 place-items-center rounded-full text-on-surface-variant transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
+        >
+          <Icon name={isMuted ? "volume_off" : "volume_up"} size={15} />
+        </button>
+        <div
+          className={`relative h-10 min-w-0 flex-1 overflow-hidden rounded border transition-[border-color] duration-150 ease-standard ${
+            isMuted && !isSelected ? "opacity-60" : ""
+          }`}
+          style={{
+            borderColor: isSelected ? "transparent" : tone.border,
+            backgroundColor: tone.lane,
+          }}
+        >
+          <WaveformCanvas
+            peaks={peaks}
+            tone={tone}
+            width={waveWidth}
+            startRatio={startRatio}
+            zoom={zoom}
+          />
+          {isSelected ? (
+            <>
+              <span
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  backgroundColor: SELECTION_COLOR,
+                  opacity: 0.08,
+                }}
+              />
+              <span
+                className="pointer-events-none absolute inset-0 rounded border-2"
+                style={{ borderColor: SELECTION_COLOR }}
+              />
+            </>
+          ) : null}
+          {peaks.length < 2 ? (
+            <div className="pointer-events-none absolute inset-0 grid place-items-center text-[11px] text-on-surface-variant">
+              {peaksError ? (
+                <span>Waveform unavailable</span>
+              ) : (
+                <span className="flex items-center gap-2">
+                  <span className="spinner" aria-hidden="true" />
+                  Rendering waveform…
+                </span>
+              )}
+            </div>
+          ) : null}
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-between gap-2 px-2">
+            <button
+              type="button"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onSelectTrack(track.id);
+              }}
+              aria-pressed={isSelected}
+              aria-label={`Use ${track.label} as the effect input`}
+              title="Effects apply to this track"
+              className={`pointer-events-auto max-w-[78%] rounded px-1.5 py-0.5 text-left text-[11px] font-medium transition-colors duration-150 ease-standard ${
+                isSelected
+                  ? ""
+                  : `bg-surface-container/90 hover:bg-surface-container-highest ${
+                      isMuted ? "text-on-surface-variant" : "text-on-surface"
+                    }`
+              }`}
+              style={
+                isSelected
+                  ? {
+                      backgroundColor: SELECTION_COLOR,
+                      color: "#0b0b0b",
+                    }
+                  : undefined
+              }
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                {isSelected ? (
+                  <span
+                    className="size-1.5 shrink-0 rounded-full bg-current"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <span className="truncate">{track.label}</span>
+              </span>
+            </button>
+            {track.artifact ? (
+              <span className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-md border border-outline-variant/80 bg-surface-container/95 px-1 py-0.5 backdrop-blur-[2px]">
+                {isPendingDelete ? (
+                  <>
+                    <span className="px-1 text-[10px] font-medium text-error">
+                      Delete?
+                    </span>
+                    <button
+                      type="button"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onConfirmDelete(track.id);
+                      }}
+                      aria-label={`Confirm deleting ${track.label}`}
+                      className="grid size-5 place-items-center rounded text-error transition-colors duration-150 ease-standard hover:bg-error-container"
+                    >
+                      <Icon name="check" size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onCancelDelete();
+                      }}
+                      aria-label="Cancel delete"
+                      className="grid size-5 place-items-center rounded text-on-surface/80 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
+                    >
+                      <Icon name="close" size={14} />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <a
+                      href={track.artifact.download_url}
+                      download
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => event.stopPropagation()}
+                      aria-label={`Download ${track.label}`}
+                      title="Download track"
+                      className="grid size-5 place-items-center rounded text-on-surface/85 transition-colors duration-150 ease-standard hover:bg-surface-container-highest hover:text-on-surface"
+                    >
+                      <Icon name="download" size={14} />
+                    </a>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onRequestDelete(track.id);
+                      }}
+                      aria-label={`Delete ${track.label}`}
+                      title="Delete track"
+                      className="grid size-5 place-items-center rounded text-on-surface/85 transition-colors duration-150 ease-standard hover:bg-error-container hover:text-error disabled:opacity-60"
+                    >
+                      <span className="grid size-3.5 place-items-center">
+                        {deleting ? (
+                          <span className="spinner" aria-hidden="true" />
+                        ) : (
+                          <Icon name="delete" size={14} />
+                        )}
+                      </span>
+                    </button>
+                  </>
+                )}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const HorizontalScrollbar = memo(function HorizontalScrollbar({
+  viewport,
+  playheadRatio,
+  onChangeStartRatio,
+}: {
+  viewport: TimelineViewport;
+  playheadRatio: number;
+  onChangeStartRatio: (startRatio: number) => void;
+}) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef(false);
+  const dragOffsetRef = useRef(0);
+
+  const thumbFraction = 1 / Math.max(1, viewport.zoom);
+  const maxStart = Math.max(0, 1 - thumbFraction);
+  const scrollPercent = maxStart > 0 ? (viewport.startRatio / maxStart) * 100 : 0;
+
+  function ratioFromClientX(clientX: number): number | null {
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return null;
+    return (clientX - rect.left) / rect.width;
+  }
+
+  function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    const pointerRatio = ratioFromClientX(event.clientX);
+    if (pointerRatio === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    draggingRef.current = true;
+
+    const insideThumb =
+      pointerRatio >= viewport.startRatio &&
+      pointerRatio <= viewport.startRatio + thumbFraction;
+    if (insideThumb) {
+      dragOffsetRef.current = pointerRatio - viewport.startRatio;
+    } else {
+      dragOffsetRef.current = thumbFraction * 0.5;
+      onChangeStartRatio(
+        Math.min(maxStart, Math.max(0, pointerRatio - dragOffsetRef.current)),
+      );
+    }
+  }
+
+  function handlePointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    if (!draggingRef.current) return;
+    const pointerRatio = ratioFromClientX(event.clientX);
+    if (pointerRatio === null) return;
+    onChangeStartRatio(
+      Math.min(maxStart, Math.max(0, pointerRatio - dragOffsetRef.current)),
+    );
+  }
+
+  function handlePointerUp(event: React.PointerEvent<HTMLDivElement>) {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+    }
+  }
+
+  return (
+    <div
+      className="mt-2 shrink-0"
+      style={{ paddingLeft: TRACK_OFFSET }}
+    >
+      <div
+        ref={trackRef}
+        role="scrollbar"
+        aria-orientation="horizontal"
+        aria-label="Timeline horizontal scroll"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(scrollPercent)}
+        tabIndex={0}
+        onKeyDown={(event) => {
+          const step = thumbFraction * 0.2;
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            onChangeStartRatio(Math.max(0, viewport.startRatio - step));
+          } else if (event.key === "ArrowRight") {
+            event.preventDefault();
+            onChangeStartRatio(Math.min(maxStart, viewport.startRatio + step));
+          }
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onLostPointerCapture={handlePointerUp}
+        className="relative h-3 cursor-pointer touch-none select-none overflow-hidden rounded-full border border-outline-variant bg-surface-container-lowest"
+      >
+        <div
+          className="absolute inset-y-0 rounded-full bg-outline/50 transition-colors duration-150 ease-standard hover:bg-outline"
+          style={{
+            left: `${viewport.startRatio * 100}%`,
+            width: `${thumbFraction * 100}%`,
+          }}
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 w-px bg-primary"
+          style={{
+            left: `${Math.min(100, Math.max(0, playheadRatio * 100))}%`,
+          }}
+        />
+      </div>
+    </div>
+  );
+});
+
+const OutputMeter = memo(function OutputMeter({
+  left,
+  right,
+}: {
+  left: number;
+  right: number;
+}) {
+  return (
+    <div className="flex w-14 shrink-0 flex-col items-center gap-2 border-l border-outline-variant pl-3">
+      <span className="text-[10px] uppercase tracking-[0.08em] text-on-surface-variant">
+        Out
+      </span>
+      <div className="flex min-h-0 flex-1 items-end justify-center gap-1.5 py-1">
+        {[left, right].map((level, index) => (
+          <div
+            key={index}
+            className="flex h-full w-3 items-end overflow-hidden rounded-sm bg-surface-container-highest"
+          >
+            <div
+              className="h-full w-full origin-bottom rounded-sm bg-primary will-change-transform"
+              style={{
+                transform: `scaleY(${Math.max(0.03, Math.min(1, level))})`,
+              }}
+            />
+          </div>
+        ))}
+      </div>
+      <span className="font-mono text-[10px] text-on-surface-variant">
+        L R
+      </span>
+      <span className="font-mono text-[10px] text-on-surface">
+        {meterDb(Math.max(left, right))} dB
+      </span>
+    </div>
+  );
+});
+
+function Timeline({
   tracks,
   muted,
   onToggleMute,
@@ -147,11 +676,63 @@ export default function Timeline({
   levels,
   processing,
 }: TimelineProps) {
+  const interactionRef = useRef<HTMLDivElement | null>(null);
   const laneRef = useRef<HTMLDivElement | null>(null);
   const playheadRef = useRef<HTMLDivElement | null>(null);
   const scrubbingRef = useRef(false);
+  const panningRef = useRef(false);
+  const panStartXRef = useRef(0);
+  const panStartRatioRef = useRef(0);
+  const pendingSeekRef = useRef<number | null>(null);
+  const seekRafRef = useRef<number | null>(null);
+  const playRafRef = useRef<number | null>(null);
+
   const [scrubbing, setScrubbing] = useState(false);
+  const [panning, setPanning] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [containerWidth, setContainerWidth] = useState(800);
+  const [rawViewport, setViewport] = useState<TimelineViewport>(DEFAULT_VIEWPORT);
+
+  const maxZoom = useMemo(() => computeMaxZoom(duration), [duration]);
+  const viewport = useMemo(
+    () => clampViewport(rawViewport, maxZoom),
+    [rawViewport, maxZoom],
+  );
+  const viewportRef = useRef(viewport);
+  const maxZoomRef = useRef(maxZoom);
+  const usableWidthRef = useRef(Math.max(1, containerWidth - TRACK_OFFSET));
+
+  const usableWidth = Math.max(1, containerWidth - TRACK_OFFSET);
+
+  useEffect(() => {
+    viewportRef.current = viewport;
+  }, [viewport]);
+
+  useEffect(() => {
+    maxZoomRef.current = maxZoom;
+  }, [maxZoom]);
+
+  useEffect(() => {
+    usableWidthRef.current = usableWidth;
+  }, [usableWidth]);
+
+  // Measure the lane width once and update reactively on resize.
+  useEffect(() => {
+    const el = laneRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = el.clientWidth;
+      if (next > 0) {
+        setContainerWidth((prev) => (prev === next ? prev : next));
+        usableWidthRef.current = Math.max(1, next - TRACK_OFFSET);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const peaksQueries = useQueries({
     queries: tracks.map((track) => ({
@@ -166,93 +747,319 @@ export default function Timeline({
       staleTime: Infinity,
     })),
   });
-  const peaks = tracks.map(
-    (_track, index) => peaksQueries[index]?.data?.peaks ?? [],
-  );
 
-  const paintPlayhead = useCallback(() => {
-    const element = playheadRef.current;
-    if (!element) return;
-    const time = getCurrentTime();
-    const ratio =
-      duration > 0 ? Math.max(0, Math.min(1, time / duration)) : 0;
-    const percent = ratio * 100;
-    element.style.left = `calc(${percent}% + ${
-      TRACK_OFFSET * (1 - percent / 100)
-    }px)`;
-  }, [duration, getCurrentTime]);
+  // Cache normalized Float32Arrays in a WeakMap keyed by raw peaks array identity.
+  const normalizedPeaks = useMemo(() => {
+    return tracks.map((_track, index) => {
+      const raw = peaksQueries[index]?.data?.peaks;
+      if (!raw || raw.length === 0) return EMPTY_PEAKS;
+      const hit = NORMALIZED_PEAKS_CACHE.get(raw);
+      if (hit) return hit;
+      const norm = normalizePeaks(raw);
+      NORMALIZED_PEAKS_CACHE.set(raw, norm);
+      return norm;
+    });
+  }, [tracks, peaksQueries]);
+
+  const paintPlayhead = useCallback(
+    (overrideTime?: number) => {
+      const element = playheadRef.current;
+      if (!element) return;
+      const time = overrideTime ?? getCurrentTime();
+      const width = usableWidthRef.current;
+      const x = timeToViewportX(time, duration, width, viewportRef.current);
+      if (x < -6 || x > width + 6) {
+        element.style.opacity = "0";
+        return;
+      }
+      element.style.opacity = "1";
+      element.style.transform = `translate3d(${TRACK_OFFSET + x}px, 0, 0)`;
+    },
+    [duration, getCurrentTime],
+  );
 
   useEffect(() => {
     paintPlayhead();
     if (!isPlaying) return;
-    let frame = 0;
     const loop = () => {
-      paintPlayhead();
-      frame = requestAnimationFrame(loop);
+      const time = getCurrentTime();
+      const current = viewportRef.current;
+      if (current.zoom > 1 && !scrubbingRef.current && duration > 0) {
+        const ratio = Math.min(1, Math.max(0, time / duration));
+        const span = 1 / current.zoom;
+        if (ratio > current.startRatio + span * 0.96 || ratio < current.startRatio) {
+          const next = clampViewport(
+            { zoom: current.zoom, startRatio: ratio - 0.15 / current.zoom },
+            maxZoomRef.current,
+          );
+          if (next.startRatio !== current.startRatio) {
+            viewportRef.current = next;
+            setViewport(next);
+          }
+        }
+      }
+      paintPlayhead(time);
+      playRafRef.current = requestAnimationFrame(loop);
     };
-    frame = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(frame);
-  }, [isPlaying, paintPlayhead]);
+    playRafRef.current = requestAnimationFrame(loop);
+    return () => {
+      if (playRafRef.current !== null) {
+        cancelAnimationFrame(playRafRef.current);
+        playRafRef.current = null;
+      }
+    };
+  }, [isPlaying, paintPlayhead, getCurrentTime, duration]);
 
   useEffect(() => {
-    if (!isPlaying) paintPlayhead();
-  }, [currentTime, isPlaying, paintPlayhead]);
+    paintPlayhead();
+  }, [currentTime, viewport, usableWidth, paintPlayhead]);
 
-  function timeAt(clientX: number): number | null {
-    const rect = laneRef.current?.getBoundingClientRect();
-    if (!rect) return null;
-    const usable = Math.max(1, rect.width - TRACK_OFFSET);
-    const ratio = Math.max(
-      0,
-      Math.min(1, (clientX - rect.left - TRACK_OFFSET) / usable),
+  // Cancel any queued scrub RAF on unmount.
+  useEffect(() => {
+    return () => {
+      if (seekRafRef.current !== null) {
+        cancelAnimationFrame(seekRafRef.current);
+      }
+    };
+  }, []);
+
+  // Native non-passive wheel listener so Alt/Ctrl/Meta+Wheel zooms without zooming the browser.
+  useEffect(() => {
+    const el = interactionRef.current;
+    if (!el) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      const usable = Math.max(1, usableWidthRef.current);
+
+      if (event.altKey || event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        const rect = el.getBoundingClientRect();
+        const anchorFraction = Math.min(
+          1,
+          Math.max(0, (event.clientX - rect.left - TRACK_OFFSET) / usable),
+        );
+        const deltaY = normalizeWheelDelta(event.deltaY, event.deltaMode);
+        if (deltaY === 0) return;
+        const factor = Math.exp(-deltaY * 0.0025);
+        setViewport((prev) =>
+          zoomAtAnchor(prev, prev.zoom * factor, anchorFraction, maxZoomRef.current),
+        );
+        return;
+      }
+
+      if (viewportRef.current.zoom <= 1) return;
+
+      const isHorizontalSwipe =
+        Math.abs(event.deltaX) > Math.abs(event.deltaY) &&
+        Math.abs(event.deltaX) > 0;
+      if (event.shiftKey || isHorizontalSwipe) {
+        event.preventDefault();
+        const rawDelta = event.shiftKey
+          ? event.deltaY || event.deltaX
+          : event.deltaX;
+        const deltaPx = normalizeWheelDelta(rawDelta, event.deltaMode);
+        if (deltaPx === 0) return;
+        setViewport((prev) => panByViewportFraction(prev, deltaPx / usable));
+      }
+    };
+
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    return () => el.removeEventListener("wheel", handleWheel);
+  }, []);
+
+  const toolbarZoomAnchor = useCallback(
+    (current: TimelineViewport): number => {
+      if (duration <= 0) return 0.5;
+      const playheadRatio = Math.min(1, Math.max(0, getCurrentTime() / duration));
+      const span = 1 / current.zoom;
+      if (
+        playheadRatio >= current.startRatio &&
+        playheadRatio <= current.startRatio + span
+      ) {
+        return (playheadRatio - current.startRatio) * current.zoom;
+      }
+      return 0.5;
+    },
+    [duration, getCurrentTime],
+  );
+
+  const handleZoomIn = useCallback(() => {
+    setViewport((prev) =>
+      zoomAtAnchor(prev, prev.zoom * 1.5, toolbarZoomAnchor(prev), maxZoomRef.current),
     );
-    return ratio * duration;
-  }
+  }, [toolbarZoomAnchor]);
 
-  function startScrub(
-    event: React.PointerEvent<HTMLElement>,
-    ignoreInteractive: boolean,
-  ) {
-    if (event.button !== 0) return;
-    if (ignoreInteractive) {
-      const target = event.target as HTMLElement;
-      if (target.closest("button,a,input,select")) return;
-    }
-    const time = timeAt(event.clientX);
-    if (time === null) return;
+  const handleZoomOut = useCallback(() => {
+    setViewport((prev) => {
+      const next = prev.zoom / 1.5;
+      return zoomAtAnchor(
+        prev,
+        next < 1.05 ? 1 : next,
+        toolbarZoomAnchor(prev),
+        maxZoomRef.current,
+      );
+    });
+  }, [toolbarZoomAnchor]);
 
-    event.preventDefault();
-    event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    scrubbingRef.current = true;
-    setScrubbing(true);
-    onSeek(time);
-  }
+  const handleResetZoom = useCallback(() => {
+    setViewport(DEFAULT_VIEWPORT);
+  }, []);
 
-  function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
-    startScrub(event, true);
-  }
+  const handleScrollbarChange = useCallback((startRatio: number) => {
+    setViewport((prev) =>
+      clampViewport({ zoom: prev.zoom, startRatio }, maxZoomRef.current),
+    );
+  }, []);
 
-  function handleHandlePointerDown(event: React.PointerEvent<HTMLElement>) {
-    startScrub(event, false);
-  }
+  const handleRequestDelete = useCallback((id: string) => {
+    setPendingDelete(id);
+  }, []);
 
-  function handlePointerMove(event: React.PointerEvent<HTMLElement>) {
-    if (!scrubbingRef.current) return;
-    const target = timeAt(event.clientX);
-    if (target !== null) onSeek(target);
-  }
+  const handleCancelDelete = useCallback(() => {
+    setPendingDelete(null);
+  }, []);
 
-  function endScrub(event: React.PointerEvent<HTMLElement>) {
-    if (!scrubbingRef.current) return;
-    scrubbingRef.current = false;
-    setScrubbing(false);
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    const target = timeAt(event.clientX);
-    if (target !== null) onSeek(target);
-  }
+  const handleConfirmDelete = useCallback(
+    (id: string) => {
+      setPendingDelete(null);
+      onDeleteTrack(id);
+    },
+    [onDeleteTrack],
+  );
+
+  const timeAt = useCallback(
+    (clientX: number): number | null => {
+      const rect = laneRef.current?.getBoundingClientRect();
+      if (!rect) return null;
+      return clientXToTime(
+        clientX,
+        rect.left,
+        TRACK_OFFSET,
+        Math.max(1, rect.width - TRACK_OFFSET),
+        duration,
+        viewportRef.current,
+      );
+    },
+    [duration],
+  );
+
+  const flushSeek = useCallback(
+    (target: number) => {
+      paintPlayhead(target);
+      pendingSeekRef.current = target;
+      if (seekRafRef.current !== null) return;
+      seekRafRef.current = requestAnimationFrame(() => {
+        seekRafRef.current = null;
+        const queued = pendingSeekRef.current;
+        pendingSeekRef.current = null;
+        if (queued !== null) onSeek(queued);
+      });
+    },
+    [onSeek, paintPlayhead],
+  );
+
+  const startScrub = useCallback(
+    (event: React.PointerEvent<HTMLElement>, ignoreInteractive: boolean) => {
+      // Middle-mouse drag pans horizontally when zoomed.
+      if (event.button === 1 && viewportRef.current.zoom > 1) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        panningRef.current = true;
+        panStartXRef.current = event.clientX;
+        panStartRatioRef.current = viewportRef.current.startRatio;
+        setPanning(true);
+        return;
+      }
+
+      if (event.button !== 0) return;
+      if (ignoreInteractive) {
+        const target = event.target as HTMLElement;
+        if (target.closest("button,a,input,select")) return;
+      }
+      const time = timeAt(event.clientX);
+      if (time === null) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      scrubbingRef.current = true;
+      setScrubbing(true);
+      paintPlayhead(time);
+      onSeek(time);
+    },
+    [onSeek, paintPlayhead, timeAt],
+  );
+
+  const handlePointerDown = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      startScrub(event, true);
+    },
+    [startScrub],
+  );
+
+  const handleHandlePointerDown = useCallback(
+    (event: React.PointerEvent<HTMLElement>) => {
+      startScrub(event, false);
+    },
+    [startScrub],
+  );
+
+  const handlePointerMove = useCallback(
+    (event: React.PointerEvent<HTMLElement>) => {
+      if (panningRef.current) {
+        const deltaPx = panStartXRef.current - event.clientX;
+        const deltaFraction = deltaPx / Math.max(1, usableWidthRef.current);
+        setViewport((prev) =>
+          clampViewport(
+            {
+              zoom: prev.zoom,
+              startRatio: panStartRatioRef.current + deltaFraction / prev.zoom,
+            },
+            maxZoomRef.current,
+          ),
+        );
+        return;
+      }
+      if (!scrubbingRef.current) return;
+      const target = timeAt(event.clientX);
+      if (target !== null) flushSeek(target);
+    },
+    [flushSeek, timeAt],
+  );
+
+  const endScrub = useCallback(
+    (event: React.PointerEvent<HTMLElement>) => {
+      if (panningRef.current) {
+        panningRef.current = false;
+        setPanning(false);
+        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+          event.currentTarget.releasePointerCapture?.(event.pointerId);
+        }
+        return;
+      }
+      if (!scrubbingRef.current) return;
+      scrubbingRef.current = false;
+      setScrubbing(false);
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture?.(event.pointerId);
+      }
+      if (seekRafRef.current !== null) {
+        cancelAnimationFrame(seekRafRef.current);
+        seekRafRef.current = null;
+      }
+      pendingSeekRef.current = null;
+      const target = timeAt(event.clientX);
+      if (target !== null) {
+        paintPlayhead(target);
+        onSeek(target);
+      }
+    },
+    [onSeek, paintPlayhead, timeAt],
+  );
+
+  const playheadRatio =
+    duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0;
 
   return (
     <section className="rounded-xl border border-outline-variant bg-surface-container p-5 lg:flex lg:h-full lg:min-h-0 lg:flex-col">
@@ -273,8 +1080,45 @@ export default function Timeline({
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-[12px] text-on-surface-variant">
-            Space to play. Drag playhead or waves to scrub.
+            Space to play · Alt/Ctrl+scroll to zoom · Shift+scroll to pan.
           </p>
+          <div
+            role="group"
+            aria-label="Timeline zoom"
+            className="inline-flex h-7 items-center rounded-full border border-outline-variant bg-surface-container-low p-0.5"
+          >
+            <button
+              type="button"
+              onClick={handleZoomOut}
+              disabled={viewport.zoom <= 1}
+              aria-label="Zoom out"
+              title="Zoom out (Alt/Ctrl + scroll down)"
+              className="grid size-6 place-items-center rounded-full text-on-surface-variant transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <span aria-hidden="true" className="text-[15px] leading-none">
+                −
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={handleResetZoom}
+              aria-label="Reset zoom"
+              title="Fit entire timeline (1×)"
+              className="h-6 min-w-[2.5rem] rounded-full px-1.5 font-mono text-[11px] font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high"
+            >
+              {formatZoomLabel(viewport.zoom)}
+            </button>
+            <button
+              type="button"
+              onClick={handleZoomIn}
+              disabled={viewport.zoom >= maxZoom}
+              aria-label="Zoom in"
+              title="Zoom in (Alt/Ctrl + scroll up)"
+              className="grid size-6 place-items-center rounded-full text-on-surface-variant transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Icon name="add" size={14} />
+            </button>
+          </div>
           <button
             type="button"
             role="switch"
@@ -299,28 +1143,25 @@ export default function Timeline({
       </div>
 
       <div className="mt-4 flex min-h-0 gap-3 lg:flex-1">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div
+        <div
+          ref={interactionRef}
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
+        >
+          <TimeRuler
+            duration={duration}
+            usableWidth={usableWidth}
+            viewport={viewport}
+            scrubbing={scrubbing || panning}
             onPointerDown={handleHandlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={endScrub}
-            onPointerCancel={endScrub}
-            onLostPointerCapture={endScrub}
-            className={`flex shrink-0 touch-none select-none justify-between border-b border-outline-variant pb-1 font-mono text-[10px] text-on-surface-variant ${
-              scrubbing ? "cursor-grabbing" : "cursor-pointer"
-            }`}
-            style={{ paddingLeft: TRACK_OFFSET }}
-          >
-            {[0, 0.25, 0.5, 0.75, 1].map((position) => (
-              <span key={position}>{formatMediaTime(duration * position)}</span>
-            ))}
-          </div>
+          />
 
-          <div className="relative mt-2 h-[20rem] min-h-0 lg:h-auto lg:flex-1">
+          <div className="relative mt-2 h-[20rem] min-h-0 overflow-hidden lg:h-auto lg:flex-1">
             <div
               ref={laneRef}
-              className={`absolute inset-0 touch-none select-none overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
-                scrubbing ? "cursor-grabbing" : "cursor-default"
+              className={`absolute inset-0 touch-none select-none overflow-y-auto overflow-x-hidden overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+                scrubbing || panning ? "cursor-grabbing" : "cursor-default"
               }`}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
@@ -328,205 +1169,30 @@ export default function Timeline({
               onPointerCancel={endScrub}
               onLostPointerCapture={endScrub}
             >
-              {tracks.map((track, index) => {
-                const groupChanged =
-                  index === 0 || tracks[index - 1].group !== track.group;
-                const isMuted = Boolean(muted[track.id]);
-                const isSelected = selectedTrackId === track.id;
-                const tone = TRACK_TONES[index % TRACK_TONES.length];
-                return (
-                  <div key={track.id}>
-                    {groupChanged ? (
-                      <div className="mb-1 mt-3 flex items-center gap-2 first:mt-0">
-                        <span
-                          className="size-1.5 rounded-full"
-                          style={{ backgroundColor: tone.wave }}
-                        />
-                        <p className="text-[10px] font-medium uppercase tracking-[0.08em] text-on-surface-variant">
-                          {track.group}
-                        </p>
-                      </div>
-                    ) : null}
-                    <div className="flex items-center gap-2 py-1">
-                      <button
-                        type="button"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onToggleMute(track.id);
-                        }}
-                        aria-label={`${isMuted ? "Unmute" : "Mute"} ${track.label}`}
-                        className="grid size-7 shrink-0 place-items-center rounded-full text-on-surface-variant transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
-                      >
-                        <Icon
-                          name={isMuted ? "volume_off" : "volume_up"}
-                          size={15}
-                        />
-                      </button>
-                      <div
-                        className={`relative h-10 min-w-0 flex-1 overflow-hidden rounded border transition-[border-color] duration-150 ease-standard ${
-                          isMuted && !isSelected ? "opacity-60" : ""
-                        }`}
-                        style={{
-                          borderColor: isSelected
-                            ? "transparent"
-                            : tone.border,
-                          backgroundColor: tone.lane,
-                        }}
-                      >
-                        <Waveform peaks={peaks[index]} tone={tone} />
-                        {isSelected ? (
-                          <>
-                            <span
-                              className="pointer-events-none absolute inset-0"
-                              style={{
-                                backgroundColor: SELECTION_COLOR,
-                                opacity: 0.08,
-                              }}
-                            />
-                            <span
-                              className="pointer-events-none absolute inset-0 rounded border-2"
-                              style={{ borderColor: SELECTION_COLOR }}
-                            />
-                          </>
-                        ) : null}
-                        {peaks[index].length < 2 ? (
-                          <div className="pointer-events-none absolute inset-0 grid place-items-center text-[11px] text-on-surface-variant">
-                            {peaksQueries[index]?.isError ? (
-                              <span>Waveform unavailable</span>
-                            ) : (
-                              <span className="flex items-center gap-2">
-                                <span className="spinner" aria-hidden="true" />
-                                Rendering waveform…
-                              </span>
-                            )}
-                          </div>
-                        ) : null}
-                        <div className="pointer-events-none absolute inset-0 flex items-center justify-between gap-2 px-2">
-                          <button
-                            type="button"
-                            onPointerDown={(event) => event.stopPropagation()}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onSelectTrack(track.id);
-                            }}
-                            aria-pressed={isSelected}
-                            aria-label={`Use ${track.label} as the effect input`}
-                            title="Effects apply to this track"
-                            className={`pointer-events-auto max-w-[78%] rounded px-1.5 py-0.5 text-left text-[11px] font-medium transition-colors duration-150 ease-standard ${
-                              isSelected
-                                ? ""
-                                : `bg-surface-container/90 hover:bg-surface-container-highest ${
-                                    isMuted
-                                      ? "text-on-surface-variant"
-                                      : "text-on-surface"
-                                  }`
-                            }`}
-                            style={
-                              isSelected
-                                ? {
-                                    backgroundColor: SELECTION_COLOR,
-                                    color: "#0b0b0b",
-                                  }
-                                : undefined
-                            }
-                          >
-                            <span className="flex min-w-0 items-center gap-1.5">
-                              {isSelected ? (
-                                <span
-                                  className="size-1.5 shrink-0 rounded-full bg-current"
-                                  aria-hidden="true"
-                                />
-                              ) : null}
-                              <span className="truncate">{track.label}</span>
-                            </span>
-                          </button>
-                          {track.artifact ? (
-                            <span className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-md border border-outline-variant/80 bg-surface-container/95 px-1 py-0.5 shadow-sm backdrop-blur-[2px]">
-                              {pendingDelete === track.id ? (
-                                <>
-                                  <span className="px-1 text-[10px] font-medium text-error">
-                                    Delete?
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onPointerDown={(event) =>
-                                      event.stopPropagation()
-                                    }
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      setPendingDelete(null);
-                                      onDeleteTrack(track.id);
-                                    }}
-                                    aria-label={`Confirm deleting ${track.label}`}
-                                    className="grid size-5 place-items-center rounded text-error transition-colors duration-150 ease-standard hover:bg-error-container"
-                                  >
-                                    <Icon name="check" size={14} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onPointerDown={(event) =>
-                                      event.stopPropagation()
-                                    }
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      setPendingDelete(null);
-                                    }}
-                                    aria-label="Cancel delete"
-                                    className="grid size-5 place-items-center rounded text-on-surface/80 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
-                                  >
-                                    <Icon name="close" size={14} />
-                                  </button>
-                                </>
-                              ) : (
-                                <>
-                                  <a
-                                    href={track.artifact.download_url}
-                                    download
-                                    onPointerDown={(event) =>
-                                      event.stopPropagation()
-                                    }
-                                    onClick={(event) => event.stopPropagation()}
-                                    aria-label={`Download ${track.label}`}
-                                    title="Download track"
-                                    className="grid size-5 place-items-center rounded text-on-surface/85 transition-colors duration-150 ease-standard hover:bg-surface-container-highest hover:text-on-surface"
-                                  >
-                                    <Icon name="download" size={14} />
-                                  </a>
-                                  <button
-                                    type="button"
-                                    disabled={deletingTrackId === track.id}
-                                    onPointerDown={(event) =>
-                                      event.stopPropagation()
-                                    }
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      setPendingDelete(track.id);
-                                    }}
-                                    aria-label={`Delete ${track.label}`}
-                                    title="Delete track"
-                                    className="grid size-5 place-items-center rounded text-on-surface/85 transition-colors duration-150 ease-standard hover:bg-error-container hover:text-error disabled:opacity-60"
-                                  >
-                                    <span className="grid size-3.5 place-items-center">
-                                      {deletingTrackId === track.id ? (
-                                        <span
-                                          className="spinner"
-                                          aria-hidden="true"
-                                        />
-                                      ) : (
-                                        <Icon name="delete" size={14} />
-                                      )}
-                                    </span>
-                                  </button>
-                                </>
-                              )}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+              {tracks.map((track, index) => (
+                <TrackRow
+                  key={track.id}
+                  track={track}
+                  groupChanged={
+                    index === 0 || tracks[index - 1].group !== track.group
+                  }
+                  peaks={normalizedPeaks[index] ?? EMPTY_PEAKS}
+                  peaksError={Boolean(peaksQueries[index]?.isError)}
+                  tone={TRACK_TONES[index % TRACK_TONES.length]}
+                  isMuted={Boolean(muted[track.id])}
+                  isSelected={selectedTrackId === track.id}
+                  isPendingDelete={pendingDelete === track.id}
+                  deleting={deletingTrackId === track.id}
+                  waveWidth={usableWidth}
+                  startRatio={viewport.startRatio}
+                  zoom={viewport.zoom}
+                  onToggleMute={onToggleMute}
+                  onSelectTrack={onSelectTrack}
+                  onRequestDelete={handleRequestDelete}
+                  onCancelDelete={handleCancelDelete}
+                  onConfirmDelete={handleConfirmDelete}
+                />
+              ))}
 
               {processing.map((run) => (
                 <div key={run.id} className="flex items-center gap-2 py-1">
@@ -556,7 +1222,8 @@ export default function Timeline({
 
             <div
               ref={playheadRef}
-              className="pointer-events-none absolute -top-2 bottom-0 -ml-[5px] w-[11px] will-change-[left]"
+              className="pointer-events-none absolute -top-2 bottom-0 left-0 -ml-[5px] w-[11px] will-change-transform"
+              style={{ transform: `translate3d(${TRACK_OFFSET}px, 0, 0)` }}
             >
               <div
                 role="slider"
@@ -604,33 +1271,20 @@ export default function Timeline({
               <span className="absolute bottom-0 left-[5px] top-[7px] w-px bg-primary" />
             </div>
           </div>
+
+          {viewport.zoom > 1 ? (
+            <HorizontalScrollbar
+              viewport={viewport}
+              playheadRatio={playheadRatio}
+              onChangeStartRatio={handleScrollbarChange}
+            />
+          ) : null}
         </div>
 
-        <div className="flex w-14 shrink-0 flex-col items-center gap-2 border-l border-outline-variant pl-3">
-          <span className="text-[10px] uppercase tracking-[0.08em] text-on-surface-variant">
-            Out
-          </span>
-          <div className="flex min-h-0 flex-1 items-end justify-center gap-1.5 py-1">
-            {[levels.left, levels.right].map((level, index) => (
-              <div
-                key={index}
-                className="flex h-full w-3 items-end overflow-hidden rounded-sm bg-surface-container-highest"
-              >
-                <div
-                  className="w-full rounded-sm bg-primary transition-[height] duration-75"
-                  style={{ height: `${Math.max(3, level * 100)}%` }}
-                />
-              </div>
-            ))}
-          </div>
-          <span className="font-mono text-[10px] text-on-surface-variant">
-            L R
-          </span>
-          <span className="font-mono text-[10px] text-on-surface">
-            {meterDb(Math.max(levels.left, levels.right))} dB
-          </span>
-        </div>
+        <OutputMeter left={levels.left} right={levels.right} />
       </div>
     </section>
   );
 }
+
+export default memo(Timeline);
