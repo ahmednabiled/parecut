@@ -35,6 +35,14 @@ describe("PipelineToggles", () => {
     });
   });
 
+  it("labels enhance stage as AI enhancement", () => {
+    render(<PipelineToggles config={complete} onChange={() => {}} />);
+
+    expect(
+      screen.getByRole("checkbox", { name: /^ai enhancement/i }),
+    ).toBeChecked();
+  });
+
   it("disables rough cut while transcription is off", () => {
     render(
       <PipelineToggles

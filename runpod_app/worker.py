@@ -574,9 +574,10 @@ def _db_to_linear(db: float) -> float:
 
 
 def _studio_filter_chain(chain: StudioChain) -> str:
-    filters = [
-        f"highpass=f={chain.highpass_hz:.0f}:poles=2",
-    ]
+    filters: list[str] = []
+    if chain.gain_db != 0:
+        filters.append(f"volume={chain.gain_db:.2f}dB")
+    filters.append(f"highpass=f={chain.highpass_hz:.0f}:poles=2")
     if chain.gate_enabled and chain.gate_range_db < 0:
         filters.append(
             "agate=threshold={:.5f}:ratio={:.2f}:range={:.5f}:attack=10:release=180:knee=3:detection=rms".format(
@@ -1996,8 +1997,8 @@ def _artifact_label(
         return "Denoised Audio (DeepFilterNet3)"
     if kind == "enhanced_audio":
         if studio:
-            return "Studio Enhanced Audio (Resemble Enhance)"
-        return "Enhanced Audio (Resemble Enhance)"
+            return "AI Enhanced Audio + Studio (Resemble Enhance)"
+        return "AI Enhanced Audio (Resemble Enhance)"
     if kind == "stem_music":
         return "Music Stem (Demucs)"
     if kind == "stem_dialogue":

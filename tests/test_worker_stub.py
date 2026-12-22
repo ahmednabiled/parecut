@@ -327,7 +327,7 @@ def test_worker_runs_real_pipeline_stages():
         if artifact["kind"] == "stem_speaker"
     ]
     assert labels["cleaned_audio"] == "Denoised Audio (DeepFilterNet3)"
-    assert labels["enhanced_audio"] == "Studio Enhanced Audio (Resemble Enhance)"
+    assert labels["enhanced_audio"] == "AI Enhanced Audio (Resemble Enhance)"
     assert labels["stem_music"] == "Music Stem (Demucs)"
     assert speaker_labels == ["Speaker 00 (gated)", "Speaker 01 (gated)"]
     assert labels["transcript_before"] == "Transcript (Before Cut)"
@@ -418,6 +418,7 @@ def test_enhance_only_runs_after_denoise_and_uses_mix():
         enhance_mix=0.65,
         audio_format="wav",
         studio_chain=StudioChain(
+            enabled=True,
             body_db=3.5,
             presence_db=-1.0,
             compressor_ratio=3.2,
@@ -466,12 +467,12 @@ def test_enhance_only_runs_after_denoise_and_uses_mix():
         "enhanced_audio"
     ]
     assert result["artifacts"][0]["label"] == (
-        "Studio Enhanced Audio (Resemble Enhance)"
+        "AI Enhanced Audio + Studio (Resemble Enhance)"
     )
     assert result["stages"]["enhance"]["status"] == "completed"
 
 
-def test_enhance_skips_studio_when_disabled():
+def test_enhance_skips_studio_by_default():
     config = PipelineConfig(
         noise_reduction=False,
         enhance=True,
@@ -479,7 +480,6 @@ def test_enhance_skips_studio_when_disabled():
         separate_speakers=False,
         transcribe=False,
         rough_cut=False,
-        studio_chain=StudioChain(enabled=False),
     )
     job = make_job(config)
     client = FakeClient()
@@ -502,7 +502,7 @@ def test_enhance_skips_studio_when_disabled():
     assert [artifact["kind"] for artifact in result["artifacts"]] == [
         "enhanced_audio"
     ]
-    assert result["artifacts"][0]["label"] == "Enhanced Audio (Resemble Enhance)"
+    assert result["artifacts"][0]["label"] == "AI Enhanced Audio (Resemble Enhance)"
 
 
 def test_studio_filter_chain_matches_controls():
@@ -521,6 +521,7 @@ def test_studio_filter_chain_matches_controls():
     )
     filters = _studio_filter_chain(chain)
 
+    assert "volume=" not in filters
     assert "highpass=f=80" in filters
     assert "equalizer=f=120:t=q:w=1:g=2.50" in filters
     assert "equalizer=f=320:t=q:w=1:g=-1.50" in filters
@@ -530,6 +531,14 @@ def test_studio_filter_chain_matches_controls():
     assert "attack=12.00:release=180.00" in filters
     assert "alimiter=limit=0.84140" in filters
     assert "loudnorm=I=-14.00" in filters
+
+
+def test_studio_filter_chain_includes_gain_db_when_nonzero():
+    boost = _studio_filter_chain(StudioChain(gain_db=3.5))
+    assert boost.startswith("volume=3.50dB,highpass=")
+
+    cut = _studio_filter_chain(StudioChain(gain_db=-4.25))
+    assert cut.startswith("volume=-4.25dB,highpass=")
 
 
 def test_transcribe_languages_merges_english_and_arabic():

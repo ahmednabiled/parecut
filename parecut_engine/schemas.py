@@ -26,7 +26,8 @@ StageName = Literal[
 
 
 class StudioChain(BaseModel):
-    enabled: bool = True
+    enabled: bool = False
+    gain_db: float = Field(default=0.0, ge=-24.0, le=24.0)
     highpass_hz: float = Field(default=75, ge=20, le=300)
     gate_enabled: bool = True
     gate_threshold_db: float = Field(default=-40.0, ge=-70, le=-10)

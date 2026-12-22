@@ -83,6 +83,7 @@ export interface PipelineConfig {
 
 export interface StudioChain {
   enabled: boolean;
+  gain_db?: number;
   highpass_hz: number;
   gate_enabled: boolean;
   gate_threshold_db: number;

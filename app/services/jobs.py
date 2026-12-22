@@ -53,8 +53,11 @@ def effect_config(
         values["enhance_mix"] = enhance_mix if enhance_mix is not None else 0.8
         if dereverb is not None:
             values["dereverb"] = dereverb
-        if studio is not None:
-            values["studio_chain"] = studio.model_dump()
+        values["studio_chain"] = (
+            studio.model_dump()
+            if studio is not None
+            else StudioChain(enabled=False).model_dump()
+        )
     elif effect == "separate_music":
         values["separate_music"] = True
     elif effect == "separate_speakers":
