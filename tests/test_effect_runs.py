@@ -120,6 +120,8 @@ async def test_enhance_effect_stores_studio_chain(app, client):
             "enhance_mix": 0.7,
             "dereverb": False,
             "studio": {
+                "enabled": True,
+                "gain_db": 3.5,
                 "highpass_hz": 90,
                 "gate_enabled": True,
                 "gate_threshold_db": -36,
@@ -138,6 +140,7 @@ async def test_enhance_effect_stores_studio_chain(app, client):
     child = response.json()
     studio = child["pipeline_config"]["studio_chain"]
     assert studio["enabled"] is True
+    assert studio["gain_db"] == 3.5
     assert studio["highpass_hz"] == 90
     assert studio["gate_enabled"] is True
     assert studio["gate_threshold_db"] == -36
@@ -177,6 +180,21 @@ async def test_transcribe_effect_stores_languages(app, client):
         json={"effect": "transcribe", "arabic_dialect": "klingon"},
     )
     assert invalid.status_code == 422
+
+
+async def test_enhance_effect_disables_studio_chain_by_default(app, client):
+    created = await _draft_job(client)
+    parent = created["job"]
+
+    response = await client.post(
+        f"/api/jobs/{parent['id']}/effects",
+        json={"effect": "enhance"},
+    )
+    assert response.status_code == 201, response.text
+    child = response.json()
+    studio = child["pipeline_config"]["studio_chain"]
+    assert studio["enabled"] is False
+    assert studio["gain_db"] == 0.0
 
 
 async def test_enhance_effect_stores_audio_format(app, client):

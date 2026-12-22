@@ -13,11 +13,19 @@ def test_pipeline_defaults_are_full_run():
 
 def test_studio_chain_gate_defaults_and_bounds():
     chain = StudioChain()
+    assert chain.enabled is False
+    assert chain.gain_db == 0.0
     assert chain.gate_enabled is True
     assert chain.gate_threshold_db == -40.0
     assert chain.gate_range_db == -12.0
     assert chain.gate_ratio == 2.0
 
+    assert StudioChain(gain_db=-24.0).gain_db == -24.0
+    assert StudioChain(gain_db=24.0).gain_db == 24.0
+    with pytest.raises(ValidationError):
+        StudioChain(gain_db=-24.5)
+    with pytest.raises(ValidationError):
+        StudioChain(gain_db=24.5)
     with pytest.raises(ValidationError):
         StudioChain(gate_threshold_db=0.0)
     with pytest.raises(ValidationError):
