@@ -29,6 +29,7 @@ from app.schemas import (
     JobRead,
     JobUpdate,
     SpeakerRolesUpdate,
+    TranscriptUpdate,
     to_job_read,
 )
 from app.services.jobs import (
@@ -40,7 +41,7 @@ from app.services.jobs import (
     load_job,
 )
 from app.services.pipeline import PipelineRunner, get_runner
-from app.services.roughcut import regenerate_cut_outputs
+from app.services.roughcut import regenerate_cut_outputs, save_edited_transcript
 from app.storage import (
     LocalObjectStorage,
     ObjectStorage,
@@ -766,6 +767,33 @@ async def job_events(
     return EventSourceResponse(event_stream(), ping=15)
 
 
+@router.patch("/{job_id}/transcript", response_model=JobRead)
+async def update_transcript(
+    job_id: str,
+    payload: TranscriptUpdate,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    storage: ObjectStorage = Depends(get_storage),
+    settings: Settings = Depends(get_settings_dep),
+) -> JobRead:
+    job = await load_job(session, user, job_id)
+    try:
+        await save_edited_transcript(session, storage, job, payload.edits, settings)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    await session.commit()
+    artifacts = (
+        await session.exec(
+            select(JobArtifact)
+            .where(JobArtifact.job_id == job.id)
+            .order_by(JobArtifact.created_at)
+        )
+    ).all()
+    return to_job_read(job, artifacts)
+
+
 @router.delete(
     "/{job_id}/artifacts/{artifact_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -875,6 +903,7 @@ async def download_artifact(
             media_type=TEXT_MEDIA_TYPES[artifact.format],
             headers={
                 "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
             },
         )
 
