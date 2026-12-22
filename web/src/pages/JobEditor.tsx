@@ -408,6 +408,7 @@ export default function JobEditor() {
       if (!transcriptArtifact) throw new Error("No transcript");
       const response = await fetch(transcriptArtifact.content_url, {
         credentials: "include",
+        cache: "no-store",
       });
       if (!response.ok) {
         throw new Error("Could not load the transcript.");
@@ -716,17 +717,73 @@ export default function JobEditor() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [togglePlay]);
 
+  const saveTranscriptMutation = useMutation({
+    mutationFn: async (variables: {
+      jobId: string;
+      cue: CaptionCue;
+      text: string;
+      cueKey: string;
+      keyForStorage: string | null;
+    }) => {
+      return apiFetch<Job>(`/api/jobs/${variables.jobId}/transcript`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          edits: [
+            {
+              start: variables.cue.start,
+              end: variables.cue.end,
+              text: variables.text,
+            },
+          ],
+        }),
+      });
+    },
+    onSuccess: (_updated, variables) => {
+      setCaptionEditsState((prev) => {
+        if (!prev || prev.key !== variables.keyForStorage) return prev;
+        if (!(variables.cueKey in prev.edits)) return prev;
+        const next = { ...prev.edits };
+        delete next[variables.cueKey];
+        if (variables.keyForStorage) {
+          try {
+            window.localStorage.setItem(
+              variables.keyForStorage,
+              JSON.stringify(next),
+            );
+          } catch {
+            // Best effort cleanup.
+          }
+        }
+        return { key: variables.keyForStorage, edits: next };
+      });
+      setProjectError(null);
+      void queryClient.invalidateQueries({ queryKey: ["transcript"] });
+      void queryClient.invalidateQueries({ queryKey: ["job-effects", id] });
+      void queryClient.invalidateQueries({ queryKey: ["job", id] });
+    },
+    onError: (error) => {
+      setProjectError(
+        error instanceof Error
+          ? error.message
+          : "Could not save caption edit to transcript.",
+      );
+    },
+  });
+
+  const { mutate: saveTranscript } = saveTranscriptMutation;
+  const transcriptJobId = transcriptSource?.job.id;
+
   const handleEditCue = useCallback(
     (cue: CaptionCue, text: string) => {
+      const cueKey = captionCueKey(cue);
       setCaptionEditsState((prev) => {
         const base =
           prev && prev.key === storageKey
             ? prev.edits
             : readStoredCaptions(storageKey);
-        const key = captionCueKey(cue);
         const next = { ...base };
-        if (text === cue.text) delete next[key];
-        else next[key] = text;
+        if (text === cue.text) delete next[cueKey];
+        else next[cueKey] = text;
         if (storageKey) {
           try {
             window.localStorage.setItem(storageKey, JSON.stringify(next));
@@ -736,8 +793,18 @@ export default function JobEditor() {
         }
         return { key: storageKey, edits: next };
       });
+
+      if (transcriptJobId && text.trim() !== cue.text.trim()) {
+        saveTranscript({
+          jobId: transcriptJobId,
+          cue,
+          text,
+          cueKey,
+          keyForStorage: storageKey,
+        });
+      }
     },
-    [storageKey],
+    [storageKey, transcriptJobId, saveTranscript],
   );
 
   const handleSpeakerUpdated = useCallback(() => {

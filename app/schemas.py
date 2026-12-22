@@ -203,6 +203,16 @@ class SpeakerRolesUpdate(BaseModel):
     roles: dict[str, SpeakerRole]
 
 
+class TranscriptCueEdit(BaseModel):
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+    text: str = Field(max_length=2000)
+
+
+class TranscriptUpdate(BaseModel):
+    edits: list[TranscriptCueEdit] = Field(min_length=1, max_length=500)
+
+
 class ProfileUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=120)
     default_fps: str | None = Field(default=None, pattern=r"^(24|25|29\.97|30|50|60)$")
