@@ -311,18 +311,22 @@ describe("Inspector audio output", () => {
   it("labels AI enhancement separately from Studio effects", () => {
     renderInspector();
 
-    expect(
-      screen.getByRole("heading", { name: "AI enhancement" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { name: "Studio effects" }),
-    ).toBeInTheDocument();
+    const noise = screen.getByRole("heading", { name: "Noise reduction" });
+    const studio = screen.getByRole("heading", { name: "Studio effects" });
+    const enhance = screen.getByRole("heading", { name: "AI enhancement" });
+
+    expect(noise.compareDocumentPosition(studio)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(studio.compareDocumentPosition(enhance)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
     expect(screen.queryByText(/studio polish/i)).toBeNull();
   });
 });
 
 describe("Studio effects panel", () => {
-  it("starts bypassed, switches presets, toggles bypass, and resets", async () => {
+  it("starts collapsed and off, switches presets, toggles bypass, and resets", async () => {
     renderInspector();
     const user = userEvent.setup();
 
@@ -330,6 +334,13 @@ describe("Studio effects panel", () => {
       name: /enable studio effects/i,
     });
     expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    const expand = screen.getByRole("button", { name: /studio effects/i });
+    expect(expand).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("group", { name: "Studio preset" })).toBeNull();
+
+    await user.click(expand);
+    expect(expand).toHaveAttribute("aria-expanded", "true");
 
     const studioGroup = screen.getByRole("group", { name: "Studio preset" });
     const broadcast = within(studioGroup).getByRole("button", {
@@ -352,6 +363,9 @@ describe("Studio effects panel", () => {
 
     await user.click(screen.getByRole("button", { name: "Reset" }));
     expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    const releaseSlider = screen.getByLabelText("Compressor release");
+    expect(releaseSlider).toHaveAttribute("max", "1000");
   });
 
   it("exports a studio WAV and shows errors if rendering fails", async () => {
@@ -377,6 +391,7 @@ describe("Studio effects panel", () => {
       });
       const user = userEvent.setup();
 
+      await user.click(screen.getByRole("button", { name: /studio effects/i }));
       await user.click(screen.getByRole("button", { name: "Export WAV" }));
       await waitFor(() => {
         expect(renderStudioWavMock).toHaveBeenCalledWith(
