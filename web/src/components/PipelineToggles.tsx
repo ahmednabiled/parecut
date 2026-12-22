@@ -29,8 +29,9 @@ const STAGES: {
   },
   {
     key: "enhance",
-    title: "AI voice enhancement",
-    description: "Neural dereverb and bandwidth restoration for a closer, cleaner voice.",
+    title: "AI enhancement",
+    description:
+      "De-Reverb and AI bandwidth restoration for a closer, cleaner voice.",
   },
   {
     key: "separate_music",

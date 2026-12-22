@@ -1,4 +1,4 @@
-import { memo, useId, useState } from "react";
+import { memo, useState } from "react";
 import { Link } from "react-router-dom";
 import type {
   ArabicDialect,
@@ -15,7 +15,6 @@ import {
   DEFAULT_ARABIC_DIALECT,
   DEFAULT_AUDIO_FORMAT,
   DEFAULT_LANGUAGES,
-  DEFAULT_STUDIO,
   EFFECTS,
   ENHANCE_PRESETS,
   latestRun,
@@ -24,9 +23,11 @@ import {
   type EffectDefinition,
   type EnhancePreset,
 } from "../../lib/effects";
+import type { RealtimeStudioParams } from "../../lib/studioDsp";
 import CreditAmount from "../CreditAmount";
 import Icon from "../Icon";
 import SpeakerRoles from "../SpeakerRoles";
+import StudioEffectsPanel from "./StudioEffectsPanel";
 
 interface Shortfall {
   required: number;
@@ -47,6 +48,10 @@ interface InspectorProps {
     dereverb?: boolean,
   ) => void;
   inputLabel: string;
+  selectedTrackSrc: string | null;
+  selectedTrackLabel: string;
+  studioParams: RealtimeStudioParams;
+  onStudioChange: (next: RealtimeStudioParams) => void;
   error: string | null;
   shortfall: Shortfall | null;
   transcriptJob: Job | null;
@@ -54,7 +59,6 @@ interface InspectorProps {
   onSpeakerUpdated: () => void;
   defaultMix: number;
   defaultDereverb?: boolean;
-  defaultStudio: StudioChain;
   defaultLanguages: TranscriptionLanguage[];
   defaultAudioFormat: AudioFormat;
   defaultDialect: ArabicDialect;
@@ -85,301 +89,6 @@ function RunState({ run }: { run: Job | null }) {
       ) : null}
       {STATUS_LABELS[run.status] ?? run.status}
     </span>
-  );
-}
-
-function formatDb(value: number): string {
-  return `${value > 0 ? "+" : ""}${value.toFixed(1)} dB`;
-}
-
-function StudioSlider({
-  label,
-  value,
-  min,
-  max,
-  step,
-  display,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  display: string;
-  onChange: (value: number) => void;
-}) {
-  const id = useId();
-  return (
-    <div>
-      <div className="flex items-center justify-between gap-3 text-[11px] text-on-surface-variant">
-        <label htmlFor={id}>{label}</label>
-        <span className="font-mono text-on-surface">{display}</span>
-      </div>
-      <input
-        id={id}
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(event) => onChange(Number(event.target.value))}
-        className="mt-1.5 h-1 w-full cursor-pointer accent-[#ededed]"
-      />
-    </div>
-  );
-}
-
-function StudioGroup({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div>
-      <p className="text-[10px] font-medium uppercase tracking-[0.08em] text-on-surface-variant">
-        {title}
-      </p>
-      <div className="mt-2.5 space-y-3">{children}</div>
-    </div>
-  );
-}
-
-function StudioPanel({
-  studio,
-  onChange,
-  open,
-  onToggle,
-}: {
-  studio: StudioChain;
-  onChange: (studio: StudioChain) => void;
-  open: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <div className="mt-4 rounded-lg border border-outline-variant bg-surface-container-low">
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
-      >
-        <span className="flex items-center gap-2 text-[12px] font-medium text-on-surface">
-          <Icon name="tune" size={14} />
-          Studio polish
-        </span>
-        <span className="flex items-center gap-2 text-[11px] text-on-surface-variant">
-          {studio.enabled ? "On" : "Off"}
-          <Icon
-            name={open ? "keyboard_arrow_up" : "keyboard_arrow_down"}
-            size={16}
-          />
-        </span>
-      </button>
-
-      {open ? (
-        <div className="border-t border-outline-variant px-3 py-3">
-          <label className="flex items-center justify-between gap-3 text-[12px] text-on-surface">
-            Apply studio chain
-            <input
-              type="checkbox"
-              checked={studio.enabled}
-              onChange={(event) =>
-                onChange({ ...studio, enabled: event.target.checked })
-              }
-              className="size-4 accent-[#ededed]"
-            />
-          </label>
-          <p className="mt-1 text-[11px] leading-4 text-on-surface-variant">
-            Tone, de-essing, compression, limiting, then loudness
-            normalization after Resemble.
-          </p>
-
-          <div className="mt-4 space-y-4">
-            <StudioGroup title="Tone">
-              <StudioSlider
-                label="High-pass"
-                value={studio.highpass_hz}
-                min={20}
-                max={200}
-                step={5}
-                display={`${Math.round(studio.highpass_hz)} Hz`}
-                onChange={(value) =>
-                  onChange({ ...studio, highpass_hz: value })
-                }
-              />
-              <StudioSlider
-                label="Body"
-                value={studio.body_db}
-                min={-12}
-                max={12}
-                step={0.5}
-                display={formatDb(studio.body_db)}
-                onChange={(value) => onChange({ ...studio, body_db: value })}
-              />
-              <StudioSlider
-                label="Mud cut"
-                value={studio.mud_db}
-                min={-12}
-                max={6}
-                step={0.5}
-                display={formatDb(studio.mud_db)}
-                onChange={(value) => onChange({ ...studio, mud_db: value })}
-              />
-              <StudioSlider
-                label="Presence"
-                value={studio.presence_db}
-                min={-12}
-                max={12}
-                step={0.5}
-                display={formatDb(studio.presence_db)}
-                onChange={(value) =>
-                  onChange({ ...studio, presence_db: value })
-                }
-              />
-            </StudioGroup>
-
-            <StudioGroup title="Dynamics">
-              <label className="flex items-center justify-between gap-3 text-[11px] text-on-surface-variant">
-                Room gate (expander)
-                <input
-                  type="checkbox"
-                  checked={studio.gate_enabled}
-                  onChange={(event) =>
-                    onChange({ ...studio, gate_enabled: event.target.checked })
-                  }
-                  className="size-3.5 accent-[#ededed]"
-                />
-              </label>
-              {studio.gate_enabled ? (
-                <>
-                  <StudioSlider
-                    label="Gate threshold"
-                    value={studio.gate_threshold_db}
-                    min={-70}
-                    max={-10}
-                    step={1}
-                    display={`${Math.round(studio.gate_threshold_db)} dB`}
-                    onChange={(value) =>
-                      onChange({ ...studio, gate_threshold_db: value })
-                    }
-                  />
-                  <StudioSlider
-                    label="Gate reduction"
-                    value={studio.gate_range_db}
-                    min={-40}
-                    max={0}
-                    step={1}
-                    display={`${Math.round(studio.gate_range_db)} dB`}
-                    onChange={(value) =>
-                      onChange({ ...studio, gate_range_db: value })
-                    }
-                  />
-                  <StudioSlider
-                    label="Gate ratio"
-                    value={studio.gate_ratio}
-                    min={1}
-                    max={8}
-                    step={0.2}
-                    display={`${studio.gate_ratio.toFixed(1)}:1`}
-                    onChange={(value) =>
-                      onChange({ ...studio, gate_ratio: value })
-                    }
-                  />
-                </>
-              ) : null}
-              <StudioSlider
-                label="De-ess"
-                value={studio.deesser}
-                min={0}
-                max={1}
-                step={0.05}
-                display={`${Math.round(studio.deesser * 100)}%`}
-                onChange={(value) => onChange({ ...studio, deesser: value })}
-              />
-              <StudioSlider
-                label="Threshold"
-                value={studio.compressor_threshold_db}
-                min={-60}
-                max={0}
-                step={1}
-                display={formatDb(studio.compressor_threshold_db)}
-                onChange={(value) =>
-                  onChange({ ...studio, compressor_threshold_db: value })
-                }
-              />
-              <StudioSlider
-                label="Ratio"
-                value={studio.compressor_ratio}
-                min={1}
-                max={8}
-                step={0.1}
-                display={`${studio.compressor_ratio.toFixed(1)}:1`}
-                onChange={(value) =>
-                  onChange({ ...studio, compressor_ratio: value })
-                }
-              />
-              <StudioSlider
-                label="Attack"
-                value={studio.compressor_attack_ms}
-                min={1}
-                max={100}
-                step={1}
-                display={`${Math.round(studio.compressor_attack_ms)} ms`}
-                onChange={(value) =>
-                  onChange({ ...studio, compressor_attack_ms: value })
-                }
-              />
-              <StudioSlider
-                label="Release"
-                value={studio.compressor_release_ms}
-                min={20}
-                max={500}
-                step={10}
-                display={`${Math.round(studio.compressor_release_ms)} ms`}
-                onChange={(value) =>
-                  onChange({ ...studio, compressor_release_ms: value })
-                }
-              />
-            </StudioGroup>
-
-            <StudioGroup title="Output">
-              <StudioSlider
-                label="Limiter"
-                value={studio.limiter_db}
-                min={-12}
-                max={0}
-                step={0.5}
-                display={formatDb(studio.limiter_db)}
-                onChange={(value) => onChange({ ...studio, limiter_db: value })}
-              />
-              <StudioSlider
-                label="Loudness"
-                value={studio.loudness_lufs}
-                min={-30}
-                max={-8}
-                step={0.5}
-                display={`${studio.loudness_lufs.toFixed(1)} LUFS`}
-                onChange={(value) =>
-                  onChange({ ...studio, loudness_lufs: value })
-                }
-              />
-            </StudioGroup>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onChange(DEFAULT_STUDIO)}
-            className="mt-4 inline-flex h-7 items-center gap-1.5 rounded-[14px] border border-outline px-2.5 text-[11px] font-medium text-on-surface-variant transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
-          >
-            <Icon name="restart_alt" size={13} />
-            Reset
-          </button>
-        </div>
-      ) : null}
-    </div>
   );
 }
 
@@ -465,12 +174,8 @@ function matchesPreset(
   preset: EnhancePreset,
   mix: number,
   dereverb: boolean,
-  studio: StudioChain,
 ): boolean {
-  if (mix !== preset.mix || dereverb !== preset.dereverb) return false;
-  return (Object.keys(preset.studio) as (keyof StudioChain)[]).every(
-    (key) => studio[key] === preset.studio[key],
-  );
+  return mix === preset.mix && dereverb === preset.dereverb;
 }
 
 function EffectRow({
@@ -484,10 +189,6 @@ function EffectRow({
   dereverb,
   onDereverb,
   onPreset,
-  studio,
-  onStudio,
-  studioOpen,
-  onStudioOpen,
   languages,
   onLanguages,
   dialect,
@@ -504,10 +205,6 @@ function EffectRow({
   dereverb: boolean;
   onDereverb: (value: boolean) => void;
   onPreset: (preset: EnhancePreset) => void;
-  studio: StudioChain;
-  onStudio: (studio: StudioChain) => void;
-  studioOpen: boolean;
-  onStudioOpen: () => void;
   languages: TranscriptionLanguage[];
   onLanguages: (language: TranscriptionLanguage) => void;
   dialect: ArabicDialect;
@@ -550,7 +247,7 @@ function EffectRow({
             className="mb-3 flex flex-wrap gap-1.5"
           >
             {ENHANCE_PRESETS.map((preset) => {
-              const active = matchesPreset(preset, mix, dereverb, studio);
+              const active = matchesPreset(preset, mix, dereverb);
               return (
                 <button
                   key={preset.id}
@@ -582,7 +279,7 @@ function EffectRow({
             value={mix}
             disabled={busy || running}
             onChange={(event) => onMix(Number(event.target.value))}
-            className="mt-2 h-1.5 w-full cursor-pointer accent-[#ededed] disabled:cursor-not-allowed disabled:opacity-50"
+            className="mt-2 h-1.5 w-full cursor-pointer accent-primary disabled:cursor-not-allowed disabled:opacity-50"
           />
           <label className="mt-3 flex items-center justify-between gap-3 text-[12px] text-on-surface">
             <span>Remove room echo (De-Reverb)</span>
@@ -591,15 +288,9 @@ function EffectRow({
               checked={dereverb}
               disabled={busy || running}
               onChange={(event) => onDereverb(event.target.checked)}
-              className="size-4 accent-[#ededed] disabled:cursor-not-allowed disabled:opacity-50"
+              className="size-4 accent-primary disabled:cursor-not-allowed disabled:opacity-50"
             />
           </label>
-          <StudioPanel
-            studio={studio}
-            onChange={onStudio}
-            open={studioOpen}
-            onToggle={onStudioOpen}
-          />
         </div>
       ) : null}
 
@@ -618,7 +309,7 @@ function EffectRow({
         onClick={() =>
           onApply(
             isEnhance ? mix / 100 : undefined,
-            isEnhance ? studio : undefined,
+            undefined,
             isTranscribe ? languages : undefined,
             isTranscribe && languages.includes("ar") ? dialect : undefined,
             isEnhance ? dereverb : undefined,
@@ -669,6 +360,10 @@ function Inspector({
   applying,
   onApply,
   inputLabel,
+  selectedTrackSrc,
+  selectedTrackLabel,
+  studioParams,
+  onStudioChange,
   error,
   shortfall,
   transcriptJob,
@@ -676,7 +371,6 @@ function Inspector({
   onSpeakerUpdated,
   defaultMix,
   defaultDereverb = true,
-  defaultStudio,
   defaultLanguages,
   defaultAudioFormat,
   defaultDialect,
@@ -685,17 +379,11 @@ function Inspector({
     Math.max(0, Math.min(100, Math.round(defaultMix * 100))),
   );
   const [dereverb, setDereverb] = useState(defaultDereverb);
-  const [studio, setStudio] = useState<StudioChain>(() => ({
-    ...DEFAULT_STUDIO,
-    ...defaultStudio,
-  }));
 
   function applyPreset(preset: EnhancePreset) {
     setMix(preset.mix);
     setDereverb(preset.dereverb);
-    setStudio({ ...preset.studio });
   }
-  const [studioOpen, setStudioOpen] = useState(false);
   const lastTranscribe = latestRun(effects, "transcribe");
   const lastAudioRun = [...effects].reverse().find((run) => {
     const definition = EFFECTS.find((item) => item.name === run.effect);
@@ -865,10 +553,6 @@ function Inspector({
                 dereverb={dereverb}
                 onDereverb={setDereverb}
                 onPreset={applyPreset}
-                studio={studio}
-                onStudio={setStudio}
-                studioOpen={studioOpen}
-                onStudioOpen={() => setStudioOpen((open) => !open)}
                 languages={languages}
                 onLanguages={toggleLanguage}
                 dialect={dialect}
@@ -895,6 +579,13 @@ function Inspector({
           })}
         </div>
       </section>
+
+      <StudioEffectsPanel
+        params={studioParams}
+        onChange={onStudioChange}
+        trackSrc={selectedTrackSrc}
+        trackLabel={selectedTrackLabel}
+      />
 
       <section className="min-w-0 rounded-xl border border-outline-variant bg-surface-container p-5">
         <h2 className="text-[15px] font-medium text-on-surface">

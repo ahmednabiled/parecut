@@ -32,11 +32,12 @@ import {
   DEFAULT_ARABIC_DIALECT,
   DEFAULT_AUDIO_FORMAT,
   DEFAULT_LANGUAGES,
-  DEFAULT_STUDIO,
+  DEFAULT_STUDIO_PARAMS,
   effectLabel,
   RUNNING_STATUSES,
 } from "../lib/effects";
 import { formatDuration } from "../lib/format";
+import type { RealtimeStudioParams } from "../lib/studioDsp";
 
 interface Shortfall {
   required: number;
@@ -178,6 +179,96 @@ function readStoredCaptions(storageKey: string | null): Record<string, string> {
   }
 }
 
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function readStoredStudio(storageKey: string | null): RealtimeStudioParams {
+  if (!storageKey) return DEFAULT_STUDIO_PARAMS;
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return DEFAULT_STUDIO_PARAMS;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return DEFAULT_STUDIO_PARAMS;
+    const record = parsed as Partial<Record<keyof RealtimeStudioParams, unknown>>;
+    return {
+      enabled:
+        typeof record.enabled === "boolean"
+          ? record.enabled
+          : DEFAULT_STUDIO_PARAMS.enabled,
+      gain_db: clamp(
+        numberOr(record.gain_db, DEFAULT_STUDIO_PARAMS.gain_db),
+        -24,
+        24,
+      ),
+      highpass_hz: clamp(
+        numberOr(record.highpass_hz, DEFAULT_STUDIO_PARAMS.highpass_hz),
+        20,
+        300,
+      ),
+      body_db: clamp(
+        numberOr(record.body_db, DEFAULT_STUDIO_PARAMS.body_db),
+        -12,
+        12,
+      ),
+      mud_db: clamp(
+        numberOr(record.mud_db, DEFAULT_STUDIO_PARAMS.mud_db),
+        -12,
+        6,
+      ),
+      presence_db: clamp(
+        numberOr(record.presence_db, DEFAULT_STUDIO_PARAMS.presence_db),
+        -12,
+        12,
+      ),
+      deesser: clamp(
+        numberOr(record.deesser, DEFAULT_STUDIO_PARAMS.deesser),
+        0,
+        1,
+      ),
+      compressor_threshold_db: clamp(
+        numberOr(
+          record.compressor_threshold_db,
+          DEFAULT_STUDIO_PARAMS.compressor_threshold_db,
+        ),
+        -60,
+        0,
+      ),
+      compressor_ratio: clamp(
+        numberOr(
+          record.compressor_ratio,
+          DEFAULT_STUDIO_PARAMS.compressor_ratio,
+        ),
+        1,
+        20,
+      ),
+      compressor_attack_ms: clamp(
+        numberOr(
+          record.compressor_attack_ms,
+          DEFAULT_STUDIO_PARAMS.compressor_attack_ms,
+        ),
+        0.1,
+        200,
+      ),
+      compressor_release_ms: clamp(
+        numberOr(
+          record.compressor_release_ms,
+          DEFAULT_STUDIO_PARAMS.compressor_release_ms,
+        ),
+        10,
+        2000,
+      ),
+      limiter_db: clamp(
+        numberOr(record.limiter_db, DEFAULT_STUDIO_PARAMS.limiter_db),
+        -12,
+        0,
+      ),
+    };
+  } catch {
+    return DEFAULT_STUDIO_PARAMS;
+  }
+}
+
 export default function JobEditor() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -199,6 +290,31 @@ export default function JobEditor() {
     key: string | null;
     edits: Record<string, string>;
   } | null>(null);
+  const studioStorageKey = id ? `parecut-studio:${id}` : null;
+  const [studioState, setStudioState] = useState<{
+    key: string | null;
+    params: RealtimeStudioParams;
+  } | null>(null);
+  const studioParams = useMemo(
+    () =>
+      studioState && studioState.key === studioStorageKey
+        ? studioState.params
+        : readStoredStudio(studioStorageKey),
+    [studioState, studioStorageKey],
+  );
+  const handleStudioChange = useCallback(
+    (next: RealtimeStudioParams) => {
+      if (studioStorageKey) {
+        try {
+          window.localStorage.setItem(studioStorageKey, JSON.stringify(next));
+        } catch {
+          // Persistence is best effort.
+        }
+      }
+      setStudioState({ key: studioStorageKey, params: next });
+    },
+    [studioStorageKey],
+  );
   const [applyError, setApplyError] = useState<string | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [shortfall, setShortfall] = useState<Shortfall | null>(null);
@@ -346,6 +462,7 @@ export default function JobEditor() {
     tracks,
     mutedTracks,
     duration > 0 ? duration : 3600,
+    studioParams,
   );
 
   const applyMutation = useMutation({
@@ -366,7 +483,7 @@ export default function JobEditor() {
       if (variables.dereverb !== undefined) {
         payload.dereverb = variables.dereverb;
       }
-      if (variables.studio !== undefined) {
+      if (variables.effect !== "enhance" && variables.studio !== undefined) {
         payload.studio = variables.studio;
       }
       if (variables.languages !== undefined) {
@@ -505,7 +622,7 @@ export default function JobEditor() {
         effect,
         enhanceMix,
         dereverb,
-        studio,
+        studio: effect === "enhance" ? undefined : studio,
         languages,
         audioFormat,
         arabicDialect,
@@ -927,6 +1044,10 @@ export default function JobEditor() {
           }
           onApply={handleApply}
           inputLabel={selectedTrack?.label ?? "Original audio"}
+          selectedTrackSrc={selectedTrack?.src ?? null}
+          selectedTrackLabel={selectedTrack?.label ?? "Original audio"}
+          studioParams={studioParams}
+          onStudioChange={handleStudioChange}
           error={applyError}
           shortfall={shortfall}
           transcriptJob={transcriptSource?.job ?? sourceTranscript?.job ?? null}
@@ -934,9 +1055,6 @@ export default function JobEditor() {
           onSpeakerUpdated={handleSpeakerUpdated}
           defaultMix={project.pipeline_config.enhance_mix}
           defaultDereverb={project.pipeline_config.dereverb ?? true}
-          defaultStudio={
-            project.pipeline_config.studio_chain ?? DEFAULT_STUDIO
-          }
           defaultLanguages={
             project.pipeline_config.transcription_languages ??
             DEFAULT_LANGUAGES

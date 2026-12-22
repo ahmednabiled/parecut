@@ -1,38 +1,73 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_STUDIO } from "../../lib/effects";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DEFAULT_STUDIO,
+  DEFAULT_STUDIO_PARAMS,
+  STUDIO_PRESETS,
+} from "../../lib/effects";
+import type { RealtimeStudioParams } from "../../lib/studioDsp";
 import Inspector from "./Inspector";
+
+const renderStudioWavMock = vi.fn<
+  (audioUrl: string, params: RealtimeStudioParams) => Promise<Blob>
+>();
+
+vi.mock("../../lib/studioDsp", () => ({
+  renderStudioWav: (...args: [string, RealtimeStudioParams]) =>
+    renderStudioWavMock(...args),
+}));
+
+beforeEach(() => {
+  renderStudioWavMock.mockReset();
+});
 
 function renderInspector(
   onApply = vi.fn(),
   options?: {
     durationSeconds?: number | null;
     shortfall?: { required: number; available: number } | null;
+    initialStudio?: RealtimeStudioParams;
+    selectedTrackSrc?: string | null;
+    selectedTrackLabel?: string;
   },
 ) {
-  render(
-    <MemoryRouter>
-      <Inspector
-        effects={[]}
-        durationSeconds={options?.durationSeconds ?? 60}
-        applying={null}
-        onApply={onApply}
-        inputLabel="Original audio"
-        error={null}
-        shortfall={options?.shortfall ?? null}
-        transcriptJob={null}
-        speakerJob={null}
-        onSpeakerUpdated={() => {}}
-        defaultMix={0.8}
-        defaultStudio={DEFAULT_STUDIO}
-        defaultLanguages={["en"]}
-        defaultAudioFormat="mp3"
-        defaultDialect="auto"
-      />
-    </MemoryRouter>,
-  );
+  function Harness() {
+    const [studioParams, setStudioParams] = useState<RealtimeStudioParams>(
+      options?.initialStudio ?? DEFAULT_STUDIO_PARAMS,
+    );
+    return (
+      <MemoryRouter>
+        <Inspector
+          effects={[]}
+          durationSeconds={options?.durationSeconds ?? 60}
+          applying={null}
+          onApply={onApply}
+          inputLabel={options?.selectedTrackLabel ?? "Original audio"}
+          selectedTrackSrc={
+            options?.selectedTrackSrc === undefined
+              ? "/api/jobs/proj-1/source"
+              : options.selectedTrackSrc
+          }
+          selectedTrackLabel={options?.selectedTrackLabel ?? "Original audio"}
+          studioParams={studioParams}
+          onStudioChange={setStudioParams}
+          error={null}
+          shortfall={options?.shortfall ?? null}
+          transcriptJob={null}
+          speakerJob={null}
+          onSpeakerUpdated={() => {}}
+          defaultMix={0.8}
+          defaultLanguages={["en"]}
+          defaultAudioFormat="mp3"
+          defaultDialect="auto"
+        />
+      </MemoryRouter>
+    );
+  }
+  render(<Harness />);
   return onApply;
 }
 
@@ -194,13 +229,16 @@ describe("Inspector audio output", () => {
           applying={null}
           onApply={vi.fn()}
           inputLabel="Original audio"
+          selectedTrackSrc="/api/jobs/proj-1/source"
+          selectedTrackLabel="Original audio"
+          studioParams={DEFAULT_STUDIO_PARAMS}
+          onStudioChange={vi.fn()}
           error={null}
           shortfall={null}
           transcriptJob={transcriptJob}
           speakerJob={null}
           onSpeakerUpdated={() => {}}
           defaultMix={0.8}
-          defaultStudio={DEFAULT_STUDIO}
           defaultLanguages={["en"]}
           defaultAudioFormat="mp3"
           defaultDialect="auto"
@@ -216,11 +254,16 @@ describe("Inspector audio output", () => {
     expect(screen.queryByRole("link", { name: "VTT" })).toBeNull();
   });
 
-  it("applies the Heavy Echo preset and sends dereverb setting", async () => {
+  it("applies the Heavy Echo AI enhancement preset without sending studio params", async () => {
     const onApply = renderInspector();
     const user = userEvent.setup();
 
-    const heavyEcho = screen.getByRole("button", { name: "Heavy Echo" });
+    const enhanceGroup = screen.getByRole("group", {
+      name: "Enhancement preset",
+    });
+    const heavyEcho = within(enhanceGroup).getByRole("button", {
+      name: "Heavy Echo",
+    });
     await user.click(heavyEcho);
     expect(heavyEcho).toHaveAttribute("aria-pressed", "true");
 
@@ -231,13 +274,7 @@ describe("Inspector audio output", () => {
     const args = onApply.mock.calls[0];
     expect(args[0]).toBe("enhance");
     expect(args[1]).toBe(0.85);
-    expect(args[2]).toMatchObject({
-      highpass_hz: 85,
-      gate_enabled: true,
-      gate_threshold_db: -35,
-      gate_range_db: -18,
-      gate_ratio: 3.0,
-    });
+    expect(args[2]).toBeUndefined();
     expect(args[6]).toBe(true);
   });
 
@@ -258,6 +295,7 @@ describe("Inspector audio output", () => {
 
     const args = onApply.mock.calls[0];
     expect(args[0]).toBe("enhance");
+    expect(args[2]).toBeUndefined();
     expect(args[6]).toBe(false);
   });
 
@@ -268,5 +306,101 @@ describe("Inspector audio output", () => {
     expect(
       screen.getByRole("link", { name: /top up credits/i }),
     ).toHaveAttribute("href", "/billing");
+  });
+
+  it("labels AI enhancement separately from Studio effects", () => {
+    renderInspector();
+
+    expect(
+      screen.getByRole("heading", { name: "AI enhancement" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Studio effects" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/studio polish/i)).toBeNull();
+  });
+});
+
+describe("Studio effects panel", () => {
+  it("starts bypassed, switches presets, toggles bypass, and resets", async () => {
+    renderInspector();
+    const user = userEvent.setup();
+
+    const toggle = screen.getByRole("switch", {
+      name: /enable studio effects/i,
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    const studioGroup = screen.getByRole("group", { name: "Studio preset" });
+    const broadcast = within(studioGroup).getByRole("button", {
+      name: "Broadcast",
+    });
+    await user.click(broadcast);
+    expect(broadcast).toHaveAttribute("aria-pressed", "true");
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    await user.click(within(studioGroup).getByRole("button", { name: "Flat" }));
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    await user.click(
+      within(studioGroup).getByRole("button", { name: "Podcast Warm" }),
+    );
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+
+    await user.click(screen.getByRole("button", { name: "Reset" }));
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("exports a studio WAV and shows errors if rendering fails", async () => {
+    const broadcastPreset = STUDIO_PRESETS.find((p) => p.id === "broadcast")!;
+    renderStudioWavMock.mockResolvedValueOnce(
+      new Blob(["wav"], { type: "audio/wav" }),
+    );
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    const createObjectURL = vi.fn(() => "blob:studio-wav");
+    const revokeObjectURL = vi.fn();
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      renderInspector(vi.fn(), {
+        initialStudio: broadcastPreset.params,
+        selectedTrackSrc: "/api/jobs/proj-1/source",
+        selectedTrackLabel: "Original audio",
+      });
+      const user = userEvent.setup();
+
+      await user.click(screen.getByRole("button", { name: "Export WAV" }));
+      await waitFor(() => {
+        expect(renderStudioWavMock).toHaveBeenCalledWith(
+          "/api/jobs/proj-1/source",
+          broadcastPreset.params,
+        );
+        expect(createObjectURL).toHaveBeenCalledTimes(1);
+        expect(clickSpy).toHaveBeenCalledTimes(1);
+        expect(
+          screen.getByRole("button", { name: "Export WAV" }),
+        ).toBeEnabled();
+      });
+      const clickedAnchor = clickSpy.mock.instances[0] as HTMLAnchorElement;
+      expect(clickedAnchor.download).toBe("original-audio-studio.wav");
+
+      renderStudioWavMock.mockRejectedValueOnce(new Error("Decode failed"));
+      await user.click(screen.getByRole("button", { name: "Export WAV" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Decode failed",
+      );
+    } finally {
+      clickSpy.mockRestore();
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
   });
 });
