@@ -1,4 +1,4 @@
-import { Fragment, memo, useState } from "react";
+import { memo, useState } from "react";
 import { Link } from "react-router-dom";
 import type {
   ArabicDialect,
@@ -226,7 +226,7 @@ function EffectRow({
   });
 
   return (
-    <article className="border-t border-outline-variant py-5 first:border-t-0 first:pt-0">
+    <article className="border-t border-outline-variant py-5 first:border-t-0 first:pt-0 last:pb-0">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-[14px] font-medium text-on-surface">
@@ -452,6 +452,55 @@ function Inspector({
     (artifact) => artifact.kind === "rough_cut_md",
   );
 
+  const primaryEffects = EFFECTS.filter(
+    (definition) => definition.name === "noise_reduction",
+  );
+  const secondaryEffects = EFFECTS.filter(
+    (definition) => definition.name !== "noise_reduction",
+  );
+
+  function renderEffectRow(definition: EffectDefinition) {
+    const run = latestRun(effects, definition.name);
+    const busy = applying === definition.name;
+    const locked = busy || applying !== null || running(run);
+    return (
+      <EffectRow
+        key={definition.name}
+        definition={definition}
+        durationSeconds={durationSeconds}
+        run={run}
+        busy={busy}
+        disabled={locked}
+        mix={mix}
+        onMix={setMix}
+        dereverb={dereverb}
+        onDereverb={setDereverb}
+        onPreset={applyPreset}
+        languages={languages}
+        onLanguages={toggleLanguage}
+        dialect={dialect}
+        onDialect={setDialect}
+        onApply={(
+          enhanceMix,
+          studioSettings,
+          languageSettings,
+          arabicDialect,
+          dereverbSetting,
+        ) =>
+          onApply(
+            definition.name,
+            enhanceMix,
+            studioSettings,
+            languageSettings,
+            definition.producesAudio ? audioFormat : undefined,
+            arabicDialect,
+            dereverbSetting,
+          )
+        }
+      />
+    );
+  }
+
   return (
     <aside className="min-w-0 space-y-6 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overflow-x-hidden lg:overscroll-contain lg:pr-1">
       <section className="min-w-0 rounded-xl border border-outline-variant bg-surface-container p-5">
@@ -536,57 +585,20 @@ function Inspector({
         </div>
 
         <div className="mt-5">
-          {EFFECTS.map((definition) => {
-            const run = latestRun(effects, definition.name);
-            const busy = applying === definition.name;
-            const locked = busy || applying !== null || running(run);
-            return (
-              <Fragment key={definition.name}>
-                <EffectRow
-                  definition={definition}
-                  durationSeconds={durationSeconds}
-                  run={run}
-                  busy={busy}
-                  disabled={locked}
-                  mix={mix}
-                  onMix={setMix}
-                  dereverb={dereverb}
-                  onDereverb={setDereverb}
-                  onPreset={applyPreset}
-                  languages={languages}
-                  onLanguages={toggleLanguage}
-                  dialect={dialect}
-                  onDialect={setDialect}
-                  onApply={(
-                    enhanceMix,
-                    studioSettings,
-                    languageSettings,
-                    arabicDialect,
-                    dereverbSetting,
-                  ) =>
-                    onApply(
-                      definition.name,
-                      enhanceMix,
-                      studioSettings,
-                      languageSettings,
-                      definition.producesAudio ? audioFormat : undefined,
-                      arabicDialect,
-                      dereverbSetting,
-                    )
-                  }
-                />
-                {definition.name === "noise_reduction" ? (
-                  <StudioEffectsPanel
-                    embedded
-                    params={studioParams}
-                    onChange={onStudioChange}
-                    trackSrc={selectedTrackSrc}
-                    trackLabel={selectedTrackLabel}
-                  />
-                ) : null}
-              </Fragment>
-            );
-          })}
+          {primaryEffects.map(renderEffectRow)}
+        </div>
+      </section>
+
+      <StudioEffectsPanel
+        params={studioParams}
+        onChange={onStudioChange}
+        trackSrc={selectedTrackSrc}
+        trackLabel={selectedTrackLabel}
+      />
+
+      <section className="min-w-0 rounded-xl border border-outline-variant bg-surface-container p-5">
+        <div>
+          {secondaryEffects.map(renderEffectRow)}
         </div>
       </section>
 

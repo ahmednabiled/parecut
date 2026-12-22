@@ -315,6 +315,17 @@ describe("Inspector audio output", () => {
     const studio = screen.getByRole("heading", { name: "Studio effects" });
     const enhance = screen.getByRole("heading", { name: "AI enhancement" });
 
+    const noiseSection = noise.closest("section");
+    const studioSection = screen.getByRole("region", { name: "Studio effects" });
+    const enhanceSection = enhance.closest("section");
+
+    expect(noiseSection).not.toBeNull();
+    expect(enhanceSection).not.toBeNull();
+    expect(studioSection).not.toBe(noiseSection);
+    expect(studioSection).not.toBe(enhanceSection);
+    expect(studioSection.previousElementSibling).toBe(noiseSection);
+    expect(studioSection.nextElementSibling).toBe(enhanceSection);
+
     expect(noise.compareDocumentPosition(studio)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
