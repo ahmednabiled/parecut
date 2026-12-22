@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createStudioDspChain,
+  type RealtimeStudioParams,
+  type StudioDspChain,
+} from "../lib/studioDsp";
 
 export interface TimelineTrack {
   id: string;
@@ -12,10 +17,26 @@ interface Levels {
   right: number;
 }
 
+const BYPASSED_STUDIO_PARAMS: RealtimeStudioParams = {
+  enabled: false,
+  gain_db: 0,
+  highpass_hz: 10,
+  body_db: 0,
+  mud_db: 0,
+  presence_db: 0,
+  deesser: 0,
+  compressor_threshold_db: 0,
+  compressor_ratio: 1,
+  compressor_attack_ms: 15,
+  compressor_release_ms: 150,
+  limiter_db: 0,
+};
+
 export function useTimelineAudio(
   tracks: TimelineTrack[],
   muted: Record<string, boolean>,
   duration: number,
+  studioParams?: RealtimeStudioParams,
 ) {
   const elements = useRef(new Map<string, HTMLAudioElement>());
   const refCallbacks = useRef(
@@ -24,6 +45,8 @@ export function useTimelineAudio(
   const contextRef = useRef<AudioContext | null>(null);
   const sourcesRef = useRef(new Map<string, MediaElementAudioSourceNode>());
   const gainsRef = useRef(new Map<string, GainNode>());
+  const dspChainRef = useRef<StudioDspChain | null>(null);
+  const studioParamsRef = useRef<RealtimeStudioParams | undefined>(studioParams);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const analyserDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -229,8 +252,14 @@ export function useTimelineAudio(
       const analyser = context.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.7;
+      const dspChain = createStudioDspChain(
+        context,
+        studioParamsRef.current ?? BYPASSED_STUDIO_PARAMS,
+      );
+      dspChain.output.connect(analyser);
       analyser.connect(context.destination);
       contextRef.current = context;
+      dspChainRef.current = dspChain;
       analyserRef.current = analyser;
     }
 
@@ -241,7 +270,9 @@ export function useTimelineAudio(
           const source = context.createMediaElementSource(element);
           const gain = context.createGain();
           source.connect(gain);
-          gain.connect(analyserRef.current as AnalyserNode);
+          const destination =
+            dspChainRef.current?.input ?? (analyserRef.current as AnalyserNode);
+          gain.connect(destination);
           sourcesRef.current.set(id, source);
           gainsRef.current.set(id, gain);
         } catch {
@@ -455,11 +486,43 @@ export function useTimelineAudio(
   }, [muted, pickMaster]);
 
   useEffect(() => {
+    studioParamsRef.current = studioParams;
+    dspChainRef.current?.update(studioParams ?? BYPASSED_STUDIO_PARAMS);
+  }, [studioParams]);
+
+  useEffect(() => {
     const trackedElements = elements.current;
+    const trackedSources = sourcesRef.current;
+    const trackedGains = gainsRef.current;
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       for (const element of trackedElements.values()) element.pause();
+      for (const source of trackedSources.values()) {
+        try {
+          source.disconnect();
+        } catch {
+          // Already disconnected.
+        }
+      }
+      trackedSources.clear();
+      for (const gain of trackedGains.values()) {
+        try {
+          gain.disconnect();
+        } catch {
+          // Already disconnected.
+        }
+      }
+      trackedGains.clear();
+      dspChainRef.current?.disconnect();
+      dspChainRef.current = null;
+      try {
+        analyserRef.current?.disconnect();
+      } catch {
+        // Already disconnected.
+      }
+      analyserRef.current = null;
       void contextRef.current?.close();
+      contextRef.current = null;
     };
   }, []);
 
