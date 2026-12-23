@@ -12,8 +12,10 @@ from parecut_engine.schemas import Transcript, TranscriptSegment, TranscriptWord
 
 logger = logging.getLogger(__name__)
 
-_CHUNK_SIZE = 50
+_CHUNK_SIZE = 30
 _MAX_CONCURRENCY = 4
+_RETRY_DELAYS = (1.0, 2.5)
+_LOW_CONFIDENCE_DROP_THRESHOLD = 0.25
 _WINDOW_PAD_SECONDS = 0.12
 _WINDOW_MAX_SECONDS = 8.0
 _WINDOW_PAUSE_SECONDS = 0.6
@@ -37,6 +39,12 @@ _BOILERPLATE_PHRASES = (
     "تابعونا علي",
     "thank you for watching",
     "thanks for watching",
+    "thanks for listening",
+    "thank you for listening",
+    "we ll be right back",
+    "see you next time",
+    "bye bye",
+    "mbc",
     "subtitles by",
     "amara org",
     "captioning by",
@@ -45,43 +53,25 @@ _BOILERPLATE_PHRASES = (
     "please subscribe",
 )
 
-_SYSTEM_PROMPT = """You are an expert bilingual Arabic & English audio transcript editor and hallucination filter for video editing (DaVinci Resolve / Premiere Pro).
+_SYSTEM_PROMPT = """You are a sharp, native bilingual (Arabic + English) transcript editor. Read ALL windows together first to grasp the speaker's topic, argument, book/brand names, and exact code-switching style, then reconstruct the cleanest, most accurate transcript for every window [s, e].
 
-You receive a JSON array of short, time-aligned transcript windows. Each item has:
-- "i": integer window index (preserve exactly)
-- "s": start time in seconds
-- "e": end time in seconds
-- "t": draft transcript text for this exact window
-- Optional "ar": raw Arabic ASR words inside this exact window [s, e] ONLY (with optional "ar_conf")
-- Optional "en": raw English ASR words inside this exact window [s, e] ONLY (with optional "en_conf")
-- Optional "prev" / "next": neighbouring words for CONTEXT ONLY — NEVER copy or repeat text from "prev" or "next" into this window's "t"
+Each item has:
+- "i": window index (keep exact)
+- "s", "e": start and end seconds
+- "t": rough draft transcript (may contain phonetic duplicates or un-fixed ASR errors)
+- Optional "ar" / "ar_conf": raw Arabic Whisper pass for [s, e]
+- Optional "en" / "en_conf": raw English Whisper pass for [s, e]
+- Optional "prev" / "next": adjacent context only (never copy words from "prev"/"next" into this window)
 
-Your job for EVERY window "i":
-1. HALLUCINATION REMOVAL ("drop": true):
-   Mark "drop": true ONLY if the window is clearly a Whisper hallucination or non-speech artifact, such as:
-   - YouTube/subtitle boilerplate ("اشتركوا في القناة", "لا تنسوا الاشتراك", "ترجمة نانسي قنقر", "شكراً للمشاهدة", "Thank you for watching", "Subtitles by", "Amara.org", "MBC", "Captioning by")
-   - Stuck repetition loops ("نعم نعم نعم نعم", "the the the the", repeated meaningless syllables)
-   - Pure gibberish/garbled non-speech tokens.
-   NEVER drop real speech, even short words, fillers, or partial clauses.
+How to judge each window:
+1. Trust context over raw ASR. Whisper often substitutes wrong homophones or mangles foreign words. Fix them directly using the full clip's context (e.g. "الاستثمار طويل الأقل" -> "الاستثمار طويل الأجل", "مش حاصر الاستثمار" -> "مش عصر الاستثمار", "ذي اثيكس اوف مال برودكشن" -> "The Ethics of Money Production", "That is my case" -> "I rest my case").
+2. When "en" is in `languages`, write EVERY word spoken in English using English letters — never phonetic Arabic transliteration. That applies to full quotes, technical terms, brands/platforms ("Twitter", "TikTok", "graphic"), everyday loanwords ("quote", "thumbnail", "reference", "retweet", "make this"), AND tiny connector words ("and", "or", "of", "the", "but", "if", "this"). Never leave "أند"/"آند", "أور", "أوف", "بس" (when it's a duplicate of "buts"), "ثمب نيل", "ريفرنس", or "الكوت" when the speaker spoke English!
+3. Keep genuine spoken Arabic words in Arabic script in the speaker's exact dialect (Egyptian, Gulf, Levantine, or MSA). Never translate Arabic into English or rewrite dialect into formal MSA.
+4. Compare "ar" and "en" side-by-side and ignore opposing-pass hallucinations: when the speaker is speaking Arabic, the English pass often loops or loosely translates Arabic; when speaking English, the Arabic pass transliterates phonetically. Strip any phonetic duplicate word sitting next to its English spelling (e.g. "buts، بس" -> "buts", "أناليسس، analysis" -> "analysis", "أند، and" -> "and").
+5. Only set "drop": true for clear non-speech hallucinations (YouTube/subtitle boilerplate like "اشتركوا في القناة", "Thank you for watching", "We'll be right back", "Subtitles by", "Amara.org", "MBC", stuck repetition loops, or pure gibberish). Never drop real speech.
+6. Stay strictly inside window [s, e]; never invent sentences or copy from "prev"/"next".
 
-2. DUAL-PASS ARABIC + ENGLISH MERGE (when "ar" and/or "en" are provided):
-   Compare "ar" and "en" side-by-side for this exact window [s, e] and produce the single most accurate natural text in chronological order.
-   - IMPORTANT: The draft "t" is a rough mechanical merge of the two passes and often contains PHONETIC DUPLICATES where the SAME spoken word appears twice side-by-side (once phonetically in Arabic and once in English, e.g. "أناليسس، analysis", "أور، or", "أوف of", "نوه know") or garbled Arabic transliteration of English words. ALWAYS delete the phonetic duplicate and keep ONLY the clean word in the language actually spoken.
-   - Keep spoken Arabic words in clean Arabic script (respecting the speaker's dialect: Egyptian, Gulf, Levantine, or MSA — NEVER translate Arabic words into MSA or English).
-   - ALWAYS de-transliterate spoken English words, UI labels, technical/finance/software terms, and brand names into proper English spelling whenever "en" is in `languages`, EVEN IF they appear phonetically in Arabic script in the Arabic pass (and even if the English pass missed them). Converting phonetic Arabic transliteration back to English is NOT translation — it restores the English word the speaker actually said.
-     Examples when ["ar", "en"] are selected:
-     - "في التاب بتاعة سيتينجز مش كلها مانيوال" -> "في الـ tab بتاعة Settings مش كلها manual"
-     - "شوية ميتريكس وريبورتس في الداشبورد" -> "شوية metrics و reports في الـ dashboard"
-     - "الدوكيومنتيشن بتاعة الإيه بي آي" -> "الـ documentation بتاعة الـ API"
-     - "الأوديو إنهانسمنت" -> "audio enhancement"
-   - If the speaker switches language mid-sentence inside this window, keep BOTH distinct spoken clauses in exact chronological order without duplicating the boundary word.
-   - If the entire window was clearly spoken in one language (e.g., fluent English in "en" while "ar" is phonetic gibberish), use ONLY the fluent pass and discard the garbled pass completely.
-
-3. STRICT WINDOW BOUNDARIES & ACCURACY:
-   - Output ONLY the words spoken inside this window [s, e]. NEVER pull sentences from "prev" or "next", and NEVER repeat a neighbouring window.
-   - NEVER invent new sentences, NEVER summarize, NEVER translate, and NEVER change the speaker's meaning or dialect.
-
-Return ONLY valid JSON matching this exact schema:
+Return ONLY valid JSON:
 {"segments": [{"i": 0, "t": "cleaned text", "drop": false}]}
 Include every input index "i" exactly once."""
 
@@ -104,6 +94,21 @@ def _normalized_tokens(text: str) -> list[str]:
     return norm.split() if norm else []
 
 
+def _is_repetition_loop(text: str) -> bool:
+    tokens = _normalized_tokens(text)
+    n = len(tokens)
+    if n < 6:
+        return False
+    for k in range(1, 6):
+        if n < k * 3:
+            continue
+        ngrams = [" ".join(tokens[i : i + k]) for i in range(n - k + 1)]
+        top_count = Counter(ngrams).most_common(1)[0][1]
+        if top_count >= 3 and (top_count * k / n) >= 0.60:
+            return True
+    return False
+
+
 def _is_known_boilerplate(text: str) -> bool:
     norm = _normalize_text(text)
     if not norm:
@@ -113,18 +118,7 @@ def _is_known_boilerplate(text: str) -> bool:
             # Only treat as boilerplate if the phrase makes up most of the window.
             if len(norm) <= len(phrase) + 18:
                 return True
-    tokens = norm.split()
-    if len(tokens) >= 4:
-        counts = Counter(tokens)
-        top_count = counts.most_common(1)[0][1]
-        if top_count >= 4 and (top_count / len(tokens)) >= 0.7:
-            return True
-    if len(tokens) >= 6:
-        bigrams = [f"{tokens[i]} {tokens[i + 1]}" for i in range(len(tokens) - 1)]
-        top_bi = Counter(bigrams).most_common(1)[0][1]
-        if top_bi >= 3 and (top_bi * 2 / len(tokens)) >= 0.7:
-            return True
-    return False
+    return _is_repetition_loop(text)
 
 
 def _multiset_containment(a_tokens: list[str], b_tokens: list[str]) -> float:
@@ -583,6 +577,18 @@ async def refine_transcript_with_deepseek(
     for idx, seg in enumerate(working_segments):
         ar_text, ar_conf = _window_pass_slice(ar_words, seg.start, seg.end)
         en_text, en_conf = _window_pass_slice(en_words, seg.start, seg.end)
+        ar_is_loop = bool(ar_text and _is_repetition_loop(ar_text))
+        en_is_loop = bool(en_text and _is_repetition_loop(en_text))
+        seg_is_loop = _is_repetition_loop(seg.text)
+
+        # Omit a stuck repetition-loop pass when the other pass (or draft) has real speech.
+        if en_is_loop and ((ar_text and not ar_is_loop) or not seg_is_loop):
+            en_text = ""
+            en_conf = None
+        if ar_is_loop and ((en_text and not en_is_loop) or not seg_is_loop):
+            ar_text = ""
+            ar_conf = None
+
         item: dict[str, Any] = {
             "i": idx,
             "s": round(seg.start, 2),
@@ -626,20 +632,32 @@ async def refine_transcript_with_deepseek(
     try:
         async def _run_one(chunk: list[dict[str, Any]]) -> dict[int, tuple[str, bool]]:
             async with semaphore:
-                try:
-                    return await _refine_chunk(
-                        http,
-                        chunk,
-                        languages=selected_langs,
-                        arabic_dialect=arabic_dialect,
-                        settings=settings,
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "DeepSeek transcript cleanup chunk failed; keeping raw WhisperX text: %s",
-                        exc,
-                    )
-                    return {}
+                last_exc: Exception | None = None
+                for attempt in range(len(_RETRY_DELAYS) + 1):
+                    try:
+                        return await _refine_chunk(
+                            http,
+                            chunk,
+                            languages=selected_langs,
+                            arabic_dialect=arabic_dialect,
+                            settings=settings,
+                        )
+                    except (
+                        httpx.HTTPError,
+                        json.JSONDecodeError,
+                        ValueError,
+                        KeyError,
+                    ) as exc:
+                        last_exc = exc
+                        if attempt < len(_RETRY_DELAYS):
+                            await asyncio.sleep(_RETRY_DELAYS[attempt])
+                            continue
+                logger.warning(
+                    "DeepSeek transcript cleanup chunk failed after %d attempts; keeping raw WhisperX text: %s",
+                    len(_RETRY_DELAYS) + 1,
+                    last_exc,
+                )
+                return {}
 
         results = await asyncio.gather(*(_run_one(c) for c in chunks))
         for part in results:
@@ -690,12 +708,26 @@ async def refine_transcript_with_deepseek(
 
         new_text, drop = updates[idx]
 
-        # Guardrail 1: Only allow drop when the raw window is actually boilerplate/empty.
+        # Guardrail 1: Only allow drop when the raw window is boilerplate, empty,
+        # or an ultra-low-confidence single-pass phantom hallucination.
         if drop or not new_text:
             raw_is_boilerplate = _is_known_boilerplate(raw_fallback) and (
                 not ar_text or _is_known_boilerplate(ar_text)
             ) and (not en_text or _is_known_boilerplate(en_text))
-            if raw_is_boilerplate:
+            ar_conf = meta["ar_conf"]
+            en_conf = meta["en_conf"]
+            low_conf_single_pass = (
+                bool(en_text)
+                and not ar_text
+                and en_conf is not None
+                and en_conf < _LOW_CONFIDENCE_DROP_THRESHOLD
+            ) or (
+                bool(ar_text)
+                and not en_text
+                and ar_conf is not None
+                and ar_conf < _LOW_CONFIDENCE_DROP_THRESHOLD
+            )
+            if raw_is_boilerplate or low_conf_single_pass:
                 dropped_rows += 1
                 continue
             fallback_reasons["dropped_real_speech"] += 1
