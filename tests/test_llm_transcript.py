@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -527,3 +528,204 @@ def test_compute_uncovered_speech_warnings_reports_gaps_over_one_second():
         compute_uncovered_speech_warnings([[0.0, 5.0], [20.0, 25.0]], transcript)
         == []
     )
+
+
+async def test_repetition_loop_in_opposing_pass_is_omitted_before_llm():
+    captured_payload: dict = {}
+    transcript = Transcript(
+        speakers=["SPEAKER_01"],
+        segments=[
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=1.0,
+                end=7.0,
+                text="إحنا بنتكلم عن التعديل الصوتي في الفيديو",
+            )
+        ],
+    )
+    language_passes = {
+        "ar": [
+            {
+                "start": 1.0,
+                "end": 7.0,
+                "text": "إحنا بنتكلم عن التعديل الصوتي في الفيديو",
+                "confidence": 0.9,
+            }
+        ],
+        "en": [
+            {
+                "start": 1.0,
+                "end": 7.0,
+                "text": " ".join(["and I'm talking about it"] * 6),
+                "confidence": 0.4,
+            }
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_payload.update(json.loads(body["messages"][1]["content"]))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "segments": [
+                                        {
+                                            "i": 0,
+                                            "t": "إحنا بنتكلم عن التعديل الصوتي في الفيديو",
+                                            "drop": False,
+                                        }
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    settings = Settings(_env_file=None, deepseek_api_key="sk-test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        refined = await refine_transcript_with_deepseek(
+            transcript,
+            languages=["ar", "en"],
+            arabic_dialect="egyptian",
+            settings=settings,
+            language_passes=language_passes,
+            client=client,
+        )
+
+    assert "en" not in captured_payload["segments"][0]
+    assert captured_payload["segments"][0]["ar"] == "إحنا بنتكلم عن التعديل الصوتي في الفيديو"
+    assert len(refined.segments) == 1
+
+
+async def test_low_confidence_phantom_and_expanded_boilerplate_are_dropped():
+    transcript = Transcript(
+        speakers=["SPEAKER_01"],
+        segments=[
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=0.0,
+                end=2.0,
+                text="We'll be right back.",
+            ),
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=3.0,
+                end=5.0,
+                text="Random phantom line.",
+            ),
+            TranscriptSegment(
+                speaker="SPEAKER_01",
+                start=6.0,
+                end=9.0,
+                text="Real spoken sentence stays intact.",
+            ),
+        ],
+    )
+    language_passes = {
+        "en": [
+            {"start": 0.0, "end": 2.0, "text": "We'll be right back.", "confidence": 0.8},
+            {"start": 3.0, "end": 5.0, "text": "Random phantom line.", "confidence": 0.18},
+            {"start": 6.0, "end": 9.0, "text": "Real spoken sentence stays intact.", "confidence": 0.88},
+        ]
+    }
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "segments": [
+                                        {"i": 0, "t": "", "drop": True},
+                                        {"i": 1, "t": "", "drop": True},
+                                        {"i": 2, "t": "", "drop": True},
+                                    ]
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    settings = Settings(_env_file=None, deepseek_api_key="sk-test")
+    diag: dict = {}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        refined = await refine_transcript_with_deepseek(
+            transcript,
+            languages=["ar", "en"],
+            arabic_dialect="egyptian",
+            settings=settings,
+            language_passes=language_passes,
+            client=client,
+            diagnostics_out=diag,
+        )
+
+    assert [seg.text for seg in refined.segments] == ["Real spoken sentence stays intact."]
+    assert diag["dropped_rows"] == 2
+    assert diag["fallback_reasons"]["dropped_real_speech"] == 1
+
+
+async def test_deepseek_retries_transient_error_and_recovers(monkeypatch):
+    attempts = 0
+    orig_sleep = asyncio.sleep
+
+    async def fast_sleep(_delay: float) -> None:
+        await orig_sleep(0)
+
+    monkeypatch.setattr("app.services.llm_transcript.asyncio.sleep", fast_sleep)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(503, json={"error": "temporary outage"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "segments": [
+                                        {
+                                            "i": 0,
+                                            "t": "النهارده هنجرب audio enhancement",
+                                            "drop": False,
+                                        },
+                                        {"i": 1, "t": "", "drop": True},
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    settings = Settings(_env_file=None, deepseek_api_key="sk-test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        refined = await refine_transcript_with_deepseek(
+            _sample_transcript(),
+            languages=["ar", "en"],
+            arabic_dialect="egyptian",
+            settings=settings,
+            client=client,
+        )
+
+    assert attempts == 2
+    assert len(refined.segments) == 1
+    assert refined.segments[0].text == "النهارده هنجرب audio enhancement"
