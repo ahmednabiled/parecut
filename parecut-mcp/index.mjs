@@ -2,9 +2,12 @@
 /**
  * Parecut Local MCP Server (stdio JSON-RPC 2.0, zero external dependencies).
  *
- * Lets local AI agents (Claude Desktop, Cursor, Antigravity, etc.) upload local
- * audio/video files straight from disk to Parecut R2, apply audio/transcription
- * effects, inspect ROUGH-CUT.md, and download processed stems back to disk.
+ * Lets local AI agents (Claude Desktop, Cursor, Antigravity, OpenCode, etc.)
+ * upload local audio/video files straight from disk to Parecut R2, run
+ * standalone Noise Reduction (DeepFilterNet3), AI Enhancement (Sidon 48 kHz +
+ * De-Reverb + condenser voicing), stem separation, bilingual AR/EN
+ * transcription, edit transcripts & speaker roles, read ROUGH-CUT.md, and
+ * download processed artifacts back to disk.
  *
  * Environment variables:
  *   PARECUT_API_KEY   - Personal API key from https://parecut.com/settings (parecut_sk_...)
@@ -18,6 +21,7 @@ import readline from "node:readline";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
+const VERSION = "0.2.0";
 const BASE_URL = (process.env.PARECUT_BASE_URL || "https://parecut.com").replace(/\/+$/, "");
 const API_KEY = (process.env.PARECUT_API_KEY || "").trim();
 
@@ -51,6 +55,9 @@ async function apiJson(endpoint, init = {}) {
     ...(init.headers || {}),
   };
   const res = await fetch(url, { ...init, headers });
+  if (res.status === 204) {
+    return null;
+  }
   const text = await res.text();
   let data = null;
   try {
@@ -68,6 +75,39 @@ async function apiJson(endpoint, init = {}) {
     throw new Error(`Parecut API ${res.status}: ${detail}`);
   }
   return data;
+}
+
+async function fetchArtifactResponse(artifact) {
+  requireApiKey();
+  const preferredPath = artifact.content_url || artifact.download_url;
+  const targetUrl = preferredPath.startsWith("http")
+    ? preferredPath
+    : `${BASE_URL}${preferredPath}`;
+
+  // Handle redirects manually so Authorization is never forwarded to a
+  // cross-origin presigned R2 URL (which rejects requests carrying Bearer).
+  const res = await fetch(targetUrl, {
+    headers: {
+      Authorization: `Bearer ${API_KEY}`,
+      "Cache-Control": "no-store",
+    },
+    redirect: "manual",
+  });
+  if (res.status >= 300 && res.status < 400) {
+    const location = res.headers.get("location");
+    if (!location) {
+      throw new Error(`Artifact redirect missing location (HTTP ${res.status})`);
+    }
+    const redirectUrl = new URL(location, targetUrl).toString();
+    const sameOrigin = redirectUrl.startsWith(BASE_URL);
+    return fetch(redirectUrl, {
+      headers: sameOrigin
+        ? { Authorization: `Bearer ${API_KEY}`, "Cache-Control": "no-store" }
+        : { "Cache-Control": "no-store" },
+      redirect: "follow",
+    });
+  }
+  return res;
 }
 
 async function sleep(ms) {
@@ -108,6 +148,13 @@ async function resolveArtifactsForJob(jobId) {
     }
   }
   return { job, artifacts };
+}
+
+function findLatest(items, predicate) {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (predicate(items[i])) return items[i];
+  }
+  return null;
 }
 
 const TOOLS = [
@@ -160,7 +207,10 @@ const TOOLS = [
   {
     name: "parecut_apply_effect",
     description:
-      "Apply an AI audio or transcription effect to a Parecut project (reserves credits per rounded-up minute; auto-refunds on failure).",
+      "Apply an AI audio or transcription effect to a Parecut project (reserves credits per rounded-up minute; auto-refunds on failure). " +
+      "'noise_reduction' runs pure 48 kHz DeepFilterNet3 (1 cr/min, preserves good mics untouched). " +
+      "'enhance' runs the standalone 4-layer studio chain: noise removal, optional De-Reverb, phase-pure Sidon v0.1 48 kHz multilingual restoration, and warm condenser-mic voicing + two-pass -15.5 LUFS loudnorm (3-4 cr/min). " +
+      "'transcribe' runs dual-pass AR/EN transcription with DeepSeek bilingual editing, gap retry, and ROUGH-CUT.md generation (2-3 cr/min).",
     inputSchema: {
       type: "object",
       properties: {
@@ -186,7 +236,7 @@ const TOOLS = [
         },
         arabic_dialect: {
           type: "string",
-          enum: ["auto", "msa", "egyptian", "gulf", "levantine"],
+          enum: ["auto", "msa", "egyptian", "gulf", "levantine", "maghrebi", "iraqi"],
           description: "For transcribe when 'ar' is selected (default: auto).",
         },
         audio_format: {
@@ -196,15 +246,23 @@ const TOOLS = [
         },
         dereverb: {
           type: "boolean",
-          description: "For enhance: remove room echo/reverb before enhancement (default: true).",
+          description:
+            "For enhance: run UVR De-Reverb before Sidon 48 kHz (default: true; set false for dry mics to run ~4x faster).",
         },
         enhance_mix: {
           type: "number",
-          description: "For enhance: wet/dry mix between 0.0 and 1.0 (default: 0.8).",
+          description:
+            "For enhance: condenser voicing intensity from 0.0 to 1.0 (default: 0.8; 0.0 passes clean denoised/dereverbed audio without Sidon).",
+        },
+        studio: {
+          type: "object",
+          description:
+            "Optional custom deterministic StudioChain overrides for enhance (set enabled: true to replace default condenser voicing with custom gain_db, highpass_hz, body_db, mud_db, presence_db, deesser, compressor_*, limiter_db, loudness_lufs).",
         },
         source_artifact_id: {
           type: "string",
-          description: "Optional artifact ID to chain this effect onto instead of the raw source.",
+          description:
+            "Optional artifact ID to chain this effect onto instead of the raw source.",
         },
         wait: {
           type: "boolean",
@@ -222,7 +280,7 @@ const TOOLS = [
   {
     name: "parecut_job_status",
     description:
-      "Get the status, stage progress, and generated artifacts for a Parecut project or effect job. Set wait=true to poll until completion.",
+      "Get the status, stage progress, warnings, speaker roles, and generated artifacts for a Parecut project or effect job. Set wait=true to poll until completion.",
     inputSchema: {
       type: "object",
       properties: {
@@ -246,7 +304,7 @@ const TOOLS = [
   {
     name: "parecut_get_rough_cut",
     description:
-      "Fetch the generated ROUGH-CUT.md (word-level timestamps & cut plan) for a project or transcribe effect job directly into context.",
+      "Fetch the latest generated ROUGH-CUT.md (word-level timestamps & cut plan) for a project or transcribe effect job directly into context.",
     inputSchema: {
       type: "object",
       properties: {
@@ -260,9 +318,64 @@ const TOOLS = [
     },
   },
   {
+    name: "parecut_edit_transcript",
+    description:
+      "Persist corrected transcript/caption lines on a transcribe job and automatically regenerate transcript_before, transcript_after, and ROUGH-CUT.md.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: {
+          type: "string",
+          description: "Transcribe effect job ID (or project ID with a transcript).",
+        },
+        edits: {
+          type: "array",
+          description: "List of time-bounded cue edits to apply.",
+          items: {
+            type: "object",
+            properties: {
+              start: { type: "number", description: "Cue start time in seconds." },
+              end: { type: "number", description: "Cue end time in seconds." },
+              text: { type: "string", description: "Corrected text for this cue." },
+            },
+            required: ["start", "end", "text"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["job_id", "edits"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "parecut_update_speaker_roles",
+    description:
+      "Assign speaker roles (presenter, cohost, or feeder) on a transcribed job and regenerate cut outputs and ROUGH-CUT.md (feeder lines are removed from the cut).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: {
+          type: "string",
+          description: "Transcribe effect job ID (or project ID with speaker_roles).",
+        },
+        roles: {
+          type: "object",
+          description:
+            "Mapping of every detected speaker label (e.g. SPEAKER_00) to 'presenter', 'cohost', or 'feeder'.",
+          additionalProperties: {
+            type: "string",
+            enum: ["presenter", "cohost", "feeder"],
+          },
+        },
+      },
+      required: ["job_id", "roles"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "parecut_download_artifact",
     description:
-      "Download a generated Parecut artifact (cleaned audio, enhanced audio, music/speaker stems, or ROUGH-CUT.md) to a local file path on disk.",
+      "Download a generated Parecut artifact (latest matching kind if artifact_id is omitted: cleaned_audio, enhanced_audio, stem_music, stem_dialogue, stem_speaker, rough_cut_md, transcript_before, transcript_after) to a local file path or directory.",
     inputSchema: {
       type: "object",
       properties: {
@@ -277,7 +390,7 @@ const TOOLS = [
         kind: {
           type: "string",
           description:
-            "Artifact kind to download if artifact_id is omitted (e.g. cleaned_audio, enhanced_audio, stem_music, stem_dialogue, stem_speaker, rough_cut_md).",
+            "Artifact kind to download if artifact_id is omitted (selects the latest matching run).",
         },
         output_path: {
           type: "string",
@@ -286,6 +399,26 @@ const TOOLS = [
         },
       },
       required: ["job_id", "output_path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "parecut_delete_artifact",
+    description:
+      "Delete a generated track/artifact from a Parecut project (useful for cleaning up old effect variations).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project_id: {
+          type: "string",
+          description: "Parent project ID.",
+        },
+        artifact_id: {
+          type: "string",
+          description: "Artifact ID to delete.",
+        },
+      },
+      required: ["project_id", "artifact_id"],
       additionalProperties: false,
     },
   },
@@ -300,6 +433,7 @@ async function handleToolCall(name, args = {}) {
         full_name: data.user.full_name,
         credit_balance: data.profile.credit_balance_minutes,
         default_fps: data.profile.default_fps,
+        default_enhance_mix: data.profile.default_enhance_mix,
       };
     }
 
@@ -393,6 +527,7 @@ async function handleToolCall(name, args = {}) {
       if (args.audio_format) payload.audio_format = args.audio_format;
       if (typeof args.dereverb === "boolean") payload.dereverb = args.dereverb;
       if (typeof args.enhance_mix === "number") payload.enhance_mix = args.enhance_mix;
+      if (args.studio && typeof args.studio === "object") payload.studio = args.studio;
       if (args.source_artifact_id) payload.source_artifact_id = args.source_artifact_id;
 
       let run = await apiJson(
@@ -415,6 +550,7 @@ async function handleToolCall(name, args = {}) {
         status: run.status,
         error_code: run.error_code,
         warnings: run.warnings || [],
+        speaker_roles: run.speaker_roles || {},
         artifacts: (run.artifacts || []).map((a) => ({
           id: a.id,
           kind: a.kind,
@@ -437,6 +573,7 @@ async function handleToolCall(name, args = {}) {
         status: job.status,
         error_code: job.error_code,
         warnings: job.warnings || [],
+        speaker_roles: job.speaker_roles || {},
         stage_states: job.stage_states,
         artifacts: artifacts.map((a) => ({
           id: a.id,
@@ -445,6 +582,7 @@ async function handleToolCall(name, args = {}) {
           format: a.format,
           size_bytes: a.size_bytes,
           job_id: a._job_id || job.id,
+          effect: a._effect || job.effect,
         })),
       };
     }
@@ -453,24 +591,60 @@ async function handleToolCall(name, args = {}) {
       requireApiKey();
       const { job, artifacts } = await resolveArtifactsForJob(args.job_id);
       const roughCut =
-        artifacts.find((a) => a.kind === "rough_cut_md") ||
-        artifacts.find((a) => a.kind === "transcript_before" && a.format === "md");
+        findLatest(artifacts, (a) => a.kind === "rough_cut_md") ||
+        findLatest(artifacts, (a) => a.kind === "transcript_before" && a.format === "md");
       if (!roughCut) {
         throw new Error(
           `No ROUGH-CUT.md artifact found for job ${job.id}. Run parecut_apply_effect with effect="transcribe" first.`,
         );
       }
-      const downloadUrl = roughCut.download_url.startsWith("http")
-        ? roughCut.download_url
-        : `${BASE_URL}${roughCut.download_url}`;
-      const res = await fetch(downloadUrl, {
-        headers: { Authorization: `Bearer ${API_KEY}` },
-        redirect: "follow",
-      });
+      const res = await fetchArtifactResponse(roughCut);
       if (!res.ok) {
         throw new Error(`Failed to fetch ROUGH-CUT.md (HTTP ${res.status})`);
       }
       return await res.text();
+    }
+
+    case "parecut_edit_transcript": {
+      const updated = await apiJson(
+        `/api/jobs/${encodeURIComponent(args.job_id)}/transcript`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ edits: args.edits }),
+        },
+      );
+      return {
+        job_id: updated.id,
+        status: updated.status,
+        artifacts: (updated.artifacts || []).map((a) => ({
+          id: a.id,
+          kind: a.kind,
+          label: a.label,
+          format: a.format,
+          size_bytes: a.size_bytes,
+        })),
+      };
+    }
+
+    case "parecut_update_speaker_roles": {
+      const updated = await apiJson(
+        `/api/jobs/${encodeURIComponent(args.job_id)}/speakers`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ roles: args.roles }),
+        },
+      );
+      return {
+        job_id: updated.id,
+        speaker_roles: updated.speaker_roles || {},
+        artifacts: (updated.artifacts || []).map((a) => ({
+          id: a.id,
+          kind: a.kind,
+          label: a.label,
+          format: a.format,
+          size_bytes: a.size_bytes,
+        })),
+      };
     }
 
     case "parecut_download_artifact": {
@@ -478,11 +652,11 @@ async function handleToolCall(name, args = {}) {
       const { job, artifacts } = await resolveArtifactsForJob(args.job_id);
       let target = null;
       if (args.artifact_id) {
-        target = artifacts.find((a) => a.id === args.artifact_id);
+        target = artifacts.find((a) => a.id === args.artifact_id) || null;
       } else if (args.kind) {
-        target = artifacts.find((a) => a.kind === args.kind);
+        target = findLatest(artifacts, (a) => a.kind === args.kind);
       } else {
-        target = artifacts[0];
+        target = artifacts[artifacts.length - 1] || null;
       }
       if (!target) {
         throw new Error(
@@ -490,13 +664,7 @@ async function handleToolCall(name, args = {}) {
         );
       }
 
-      const downloadUrl = target.download_url.startsWith("http")
-        ? target.download_url
-        : `${BASE_URL}${target.download_url}`;
-      const res = await fetch(downloadUrl, {
-        headers: { Authorization: `Bearer ${API_KEY}` },
-        redirect: "follow",
-      });
+      const res = await fetchArtifactResponse(target);
       if (!res.ok || !res.body) {
         throw new Error(`Download failed (HTTP ${res.status})`);
       }
@@ -525,6 +693,18 @@ async function handleToolCall(name, args = {}) {
       };
     }
 
+    case "parecut_delete_artifact": {
+      await apiJson(
+        `/api/jobs/${encodeURIComponent(args.project_id)}/artifacts/${encodeURIComponent(args.artifact_id)}`,
+        { method: "DELETE" },
+      );
+      return {
+        deleted: true,
+        project_id: args.project_id,
+        artifact_id: args.artifact_id,
+      };
+    }
+
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
@@ -550,7 +730,7 @@ async function handleRequest(msg) {
         result: {
           protocolVersion: params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "parecut-mcp", version: "0.1.0" },
+          serverInfo: { name: "parecut-mcp", version: VERSION },
         },
       });
       return;
