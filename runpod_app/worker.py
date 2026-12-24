@@ -556,126 +556,6 @@ def _get_sidon_models(device: str) -> tuple[Any, Any, Any]:
     return fe, decoder, preprocessor
 
 
-def _lag_align_torch(dry, wet, *, sample_rate: int = 48000, max_lag_ms: float = 60.0):
-    """Align wet to dry via smoothed energy-envelope FFT cross-correlation.
-
-    Neural vocoders reconstruct fresh phase, so raw waveform correlation can be
-    misled by polarity flips. Correlating downsampled magnitude envelopes finds
-    constant frame/decoder group delay robustly.
-    """
-    import torch
-
-    length = min(dry.numel(), wet.numel())
-    if length < 1024:
-        return wet[:length]
-
-    downsample = 4
-    analysis_samples = min(length, sample_rate * 15)
-    usable = (analysis_samples // downsample) * downsample
-    if usable < 256:
-        return wet[:length]
-
-    dry_env = dry[:usable].abs().view(-1, downsample).mean(dim=-1)
-    wet_env = wet[:usable].abs().view(-1, downsample).mean(dim=-1)
-    dry_env = dry_env - dry_env.mean()
-    wet_env = wet_env - wet_env.mean()
-    if dry_env.norm() < 1e-6 or wet_env.norm() < 1e-6:
-        return wet[:length]
-
-    n_env = dry_env.numel()
-    fft_size = 1 << (2 * n_env - 1).bit_length()
-    corr = torch.fft.irfft(
-        torch.fft.rfft(dry_env, n=fft_size)
-        * torch.fft.rfft(wet_env, n=fft_size).conj(),
-        n=fft_size,
-    )
-
-    max_lag_env = min(n_env - 1, int((max_lag_ms / 1000.0) * sample_rate / downsample))
-    if max_lag_env <= 0:
-        return wet[:length]
-
-    pos_slice = corr[: max_lag_env + 1]
-    neg_slice = corr[-max_lag_env:]
-    pos_idx = int(torch.argmax(pos_slice).item())
-    neg_idx = int(torch.argmax(neg_slice).item())
-    if float(pos_slice[pos_idx].item()) >= float(neg_slice[neg_idx].item()):
-        lag_samples = pos_idx * downsample
-    else:
-        lag_samples = (neg_idx - max_lag_env) * downsample
-
-    aligned = wet[:length]
-    if lag_samples > 0:
-        # wet leads dry -> delay wet by lag_samples
-        pad = torch.zeros(lag_samples, dtype=aligned.dtype, device=aligned.device)
-        aligned = torch.cat([pad, aligned[:-lag_samples]])
-    elif lag_samples < 0:
-        # wet lags dry -> advance wet by -lag_samples
-        shift = -lag_samples
-        pad = torch.zeros(shift, dtype=aligned.dtype, device=aligned.device)
-        aligned = torch.cat([aligned[shift:], pad])
-    return aligned
-
-
-def _phase_safe_blend_torch(dry, wet, mix: float, *, sample_rate: int = 48000):
-    """Blend neural-vocoded wet audio with dry audio without comb-filtering.
-
-    Instead of summing unaligned time-domain waveforms (which cancels out
-    frequencies wherever vocoder phase differs), this aligns envelopes and
-    interpolates STFT magnitudes using a single consistent phase source.
-    """
-    import torch
-
-    length = min(dry.numel(), wet.numel())
-    dry = dry[:length].to(torch.float32)
-    wet = wet[:length].to(torch.float32)
-    if length == 0:
-        return dry
-
-    amount = max(0.0, min(1.0, float(mix)))
-    if amount <= 0.005:
-        return dry
-    if amount >= 0.995:
-        return wet
-
-    wet_aligned = _lag_align_torch(dry, wet, sample_rate=sample_rate)
-    dry_rms = torch.sqrt(torch.mean(dry.square()))
-    wet_rms = torch.sqrt(torch.mean(wet_aligned.square()))
-    if wet_rms > 1e-6 and dry_rms > 1e-6:
-        wet_aligned = wet_aligned * (dry_rms / wet_rms)
-
-    n_fft = 2048
-    hop = 512
-    if length < n_fft:
-        return wet_aligned if amount >= 0.5 else dry
-
-    window = torch.hann_window(n_fft, dtype=dry.dtype, device=dry.device)
-    dry_stft = torch.stft(
-        dry, n_fft=n_fft, hop_length=hop, window=window, return_complex=True
-    )
-    wet_stft = torch.stft(
-        wet_aligned, n_fft=n_fft, hop_length=hop, window=window, return_complex=True
-    )
-
-    mag = amount * wet_stft.abs() + (1.0 - amount) * dry_stft.abs()
-    phase_source = wet_stft if amount >= 0.5 else dry_stft
-    blended_stft = torch.polar(mag, torch.angle(phase_source))
-    blended = torch.istft(
-        blended_stft,
-        n_fft=n_fft,
-        hop_length=hop,
-        window=window,
-        length=length,
-    )
-
-    blended_rms = torch.sqrt(torch.mean(blended.square()))
-    if blended_rms > 1e-6 and dry_rms > 1e-6:
-        blended = blended * (dry_rms / blended_rms)
-    peak = blended.abs().max()
-    if peak > 0.98:
-        blended = blended / peak * 0.98
-    return blended
-
-
 def _sidon_restore_waveform(
     dry_48k,
     *,
@@ -887,7 +767,14 @@ def _sidon_enhance(
     *,
     apply_condenser: bool = True,
 ) -> None:
-    """Restore speech to 48 kHz with Sidon v0.1 + phase-safe blend + condenser voicing."""
+    """Restore speech to 48 kHz with phase-pure Sidon v0.1 + condenser voicing.
+
+    Sidon's DAC vocoder synthesizes clean new phase, so blending its waveform or
+    STFT magnitudes against dry audio causes comb-filtering or metallic
+    pre-echo shadowing. Keep Sidon's output 100% phase-pure when enabled and
+    use ``mix`` to dial condenser voicing warmth/punch cleanly (or pass through
+    clean dry audio at 0%).
+    """
     import torch
     import torchaudio
 
@@ -899,24 +786,21 @@ def _sidon_enhance(
 
     amount = max(0.0, min(1.0, float(mix)))
     if amount <= 0.005:
-        blended = dry
+        restored = dry
     else:
         fe, decoder, preprocessor = _get_sidon_models(device)
-        wet = _sidon_restore_waveform(
+        restored = _sidon_restore_waveform(
             dry,
             device=device,
             fe=fe,
             decoder=decoder,
             preprocessor=preprocessor,
         )
-        blended = _phase_safe_blend_torch(
-            dry, wet, amount, sample_rate=SIDON_SAMPLE_RATE_OUT
-        )
 
-    if blended.numel() > 0:
-        peak = blended.abs().max()
+    if restored.numel() > 0:
+        peak = restored.abs().max()
         if peak > 0.98:
-            blended = blended / peak * 0.98
+            restored = restored / peak * 0.98
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if apply_condenser and amount > 0.05:
@@ -924,7 +808,7 @@ def _sidon_enhance(
         try:
             torchaudio.save(
                 str(raw_out),
-                blended.unsqueeze(0),
+                restored.unsqueeze(0),
                 SIDON_SAMPLE_RATE_OUT,
                 bits_per_sample=16,
             )
@@ -934,7 +818,7 @@ def _sidon_enhance(
     else:
         torchaudio.save(
             str(output_path),
-            blended.unsqueeze(0),
+            restored.unsqueeze(0),
             SIDON_SAMPLE_RATE_OUT,
             bits_per_sample=16,
         )
