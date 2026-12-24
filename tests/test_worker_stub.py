@@ -327,7 +327,7 @@ def test_worker_runs_real_pipeline_stages():
         if artifact["kind"] == "stem_speaker"
     ]
     assert labels["cleaned_audio"] == "Denoised Audio (DeepFilterNet3)"
-    assert labels["enhanced_audio"] == "AI Enhanced Audio (Resemble Enhance)"
+    assert labels["enhanced_audio"] == "AI Enhanced Audio (Sidon 48 kHz)"
     assert labels["stem_music"] == "Music Stem (Demucs)"
     assert speaker_labels == ["Speaker 00 (gated)", "Speaker 01 (gated)"]
     assert labels["transcript_before"] == "Transcript (Before Cut)"
@@ -467,7 +467,7 @@ def test_enhance_only_runs_after_denoise_and_uses_mix():
         "enhanced_audio"
     ]
     assert result["artifacts"][0]["label"] == (
-        "AI Enhanced Audio + Studio (Resemble Enhance)"
+        "AI Enhanced Audio + Studio (Sidon 48 kHz)"
     )
     assert result["stages"]["enhance"]["status"] == "completed"
 
@@ -502,7 +502,7 @@ def test_enhance_skips_studio_by_default():
     assert [artifact["kind"] for artifact in result["artifacts"]] == [
         "enhanced_audio"
     ]
-    assert result["artifacts"][0]["label"] == "AI Enhanced Audio (Resemble Enhance)"
+    assert result["artifacts"][0]["label"] == "AI Enhanced Audio (Sidon 48 kHz)"
 
 
 def test_studio_filter_chain_matches_controls():
@@ -1321,5 +1321,139 @@ def test_transcribe_languages_exports_word_timings_and_retries_uncovered_gap(
     assert "أهلا" in joined
     assert "recovered" in joined
     assert "speech" in joined
+
+
+def test_condenser_filter_chain_scales_with_strength():
+    from runpod_app.worker import _condenser_eq_and_dynamics_chain
+
+    full = _condenser_eq_and_dynamics_chain(1.0)
+    assert "highpass=f=65:poles=2" in full
+    assert "equalizer=f=110:t=q:w=0.85:g=3.50" in full
+    assert "equalizer=f=300:t=q:w=1.2:g=-2.20" in full
+    assert "equalizer=f=3200:t=q:w=1.0:g=1.80" in full
+    assert "treble=g=2.00:f=9500:t=q:w=0.7" in full
+    assert "deesser=i=0.280:m=0.5:f=0.5" in full
+    assert "ratio=2.80" in full
+
+    half = _condenser_eq_and_dynamics_chain(0.5)
+    assert "equalizer=f=110:t=q:w=0.85:g=1.75" in half
+    assert "ratio=1.90" in half
+
+    zero = _condenser_eq_and_dynamics_chain(0.0)
+    assert "deesser=" not in zero
+    assert "ratio=1.00" in zero
+
+
+def test_parse_loudnorm_stats_handles_valid_silent_and_bad_output():
+    from runpod_app.worker import _parse_loudnorm_stats
+
+    valid = (
+        "ffmpeg info\n"
+        '{\n'
+        '  "input_i" : "-22.40",\n'
+        '  "input_tp" : "-3.10",\n'
+        '  "input_lra" : "6.20",\n'
+        '  "input_thresh" : "-33.10",\n'
+        '  "target_offset" : "0.45"\n'
+        "}\n"
+    )
+    parsed = _parse_loudnorm_stats(valid)
+    assert parsed is not None
+    assert parsed["input_i"] == "-22.40"
+    assert parsed["target_offset"] == "0.45"
+
+    silent = '{"input_i":"-inf","input_tp":"-inf","input_lra":"0.0","input_thresh":"-70.0","target_offset":"0.0"}'
+    assert _parse_loudnorm_stats(silent) is None
+    assert _parse_loudnorm_stats("no json here") is None
+
+
+def test_condenser_voice_runs_real_ffmpeg_two_pass(tmp_path):
+    from runpod_app.worker import _condenser_voice
+
+    src = tmp_path / "in.wav"
+    dst = tmp_path / "out.wav"
+    src.write_bytes(make_wav(1.2))
+
+    _condenser_voice(src, dst, strength=0.8)
+
+    assert dst.is_file() and dst.stat().st_size > 1000
+    with wave.open(str(dst), "rb") as reader:
+        assert reader.getframerate() == 48000
+        assert reader.getnchannels() == 1
+        assert reader.getsampwidth() == 2
+        assert reader.getnframes() > 40000
+
+
+def test_noise_reduction_standalone_never_runs_enhance_or_dereverb():
+    config = PipelineConfig(
+        audio_format="wav",
+        noise_reduction=True,
+        enhance=False,
+        dereverb=True,
+        separate_music=False,
+        separate_speakers=False,
+        transcribe=False,
+        rough_cut=False,
+    )
+    job = make_job(config)
+    client = FakeClient()
+
+    def fail_dereverb(*_args, **_kwargs):
+        raise AssertionError("dereverb must not run for standalone noise reduction")
+
+    def fail_enhance(*_args, **_kwargs):
+        raise AssertionError("enhancer must not run for standalone noise reduction")
+
+    result = handler(
+        job,
+        client=client,
+        denoiser=fake_denoiser,
+        dereverber=fail_dereverb,
+        enhancer=fail_enhance,
+    )
+    assert [artifact["kind"] for artifact in result["artifacts"]] == [
+        "cleaned_audio"
+    ]
+
+
+def test_enhance_standalone_runs_denoise_dereverb_and_enhancer_without_cleaned_artifact():
+    config = PipelineConfig(
+        audio_format="wav",
+        noise_reduction=False,
+        enhance=True,
+        dereverb=True,
+        separate_music=False,
+        separate_speakers=False,
+        transcribe=False,
+        rough_cut=False,
+    )
+    job = make_job(config)
+    client = FakeClient()
+    order: list[str] = []
+
+    def tracking_denoise(src: Path, dst: Path) -> None:
+        order.append("denoise")
+        fake_denoiser(src, dst)
+
+    def tracking_dereverb(src: Path, dst: Path) -> None:
+        order.append("dereverb")
+        dst.write_bytes(src.read_bytes())
+
+    def tracking_enhance(src: Path, dst: Path, mix: float) -> None:
+        order.append("enhance")
+        fake_enhancer(src, dst, mix)
+
+    result = handler(
+        job,
+        client=client,
+        denoiser=tracking_denoise,
+        dereverber=tracking_dereverb,
+        enhancer=tracking_enhance,
+    )
+    assert order == ["denoise", "dereverb", "enhance"]
+    assert [artifact["kind"] for artifact in result["artifacts"]] == [
+        "enhanced_audio"
+    ]
+
 
 

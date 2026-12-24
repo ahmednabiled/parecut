@@ -26,13 +26,13 @@ const STAGES: {
   {
     key: "noise_reduction",
     title: "Noise reduction",
-    description: "Spectral gating, de-hum, de-click, and loudness normalization.",
+    description: "Clean background noise removal without altering a good microphone.",
   },
   {
     key: "enhance",
     title: "AI enhancement",
     description:
-      "De-Reverb and AI bandwidth restoration for a closer, cleaner voice.",
+      "Standalone studio chain: noise removal, De-Reverb, Sidon 48 kHz restoration, and warm condenser-mic voicing.",
   },
   {
     key: "separate_music",

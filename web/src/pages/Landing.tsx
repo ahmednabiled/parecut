@@ -18,9 +18,9 @@ const PIPELINE_STAGES = [
   {
     step: "02",
     name: "De-Reverb & studio enhance",
-    engine: "UVR + Resemble + 8-stage chain",
+    engine: "UVR + Sidon 48 kHz + Condenser chain",
     detail:
-      "Strips room echo with UVR De-Reverb, restores 44.1 kHz bandwidth with wet/dry mix and presets, and finishes with HPF, downward expander, EQ, de-esser, compressor, limiter, and -16 LUFS loudnorm.",
+      "Standalone studio chain: removes noise and room echo with UVR De-Reverb, restores full-band 48 kHz multilingual speech with Sidon v0.1, and finishes with warm condenser-mic voicing and two-pass loudnorm.",
   },
   {
     step: "03",
@@ -92,15 +92,15 @@ const FLOW_PATHS: {
     id: "restore",
     label: "Restore",
     caption:
-      "DeepFilterNet3 and Resemble Enhance strip room noise and finish dialogue to -16 LUFS.",
+      "DeepFilterNet3, UVR De-Reverb, and Sidon 48 kHz restore studio clarity with warm condenser voicing.",
     inPath: "M 190 170 C 275 170, 295 76, 380 76",
     outPath: "M 560 76 C 645 76, 665 76, 750 76",
     midY: 76,
     stageNum: "01",
     stageTitle: "Denoise & Enhance",
-    stageSub: "DeepFilterNet3 · Resemble",
+    stageSub: "DeepFilterNet3 · Sidon 48 kHz",
     outTitle: "enhanced.wav",
-    outSub: "44.1 kHz studio master",
+    outSub: "48 kHz studio master",
   },
   {
     id: "separate",
@@ -440,7 +440,7 @@ const STACK_ITEMS: Array<{ label: string; mono?: boolean }> = [
   { label: "WAV · MP4 · MOV", mono: true },
   { label: "DeepFilterNet3" },
   { label: "UVR De-Reverb" },
-  { label: "Resemble Enhance" },
+  { label: "Sidon 48 kHz" },
   { label: "Demucs" },
   { label: "WhisperX" },
   { label: "Nemotron-3" },
@@ -750,8 +750,8 @@ export default function Landing() {
                     Strip room echo and noise, isolate dialogue, keep music separate.
                   </h3>
                   <p className="mt-3 max-w-[54ch] text-[15px] leading-6 text-on-surface-variant">
-                    Run DeepFilterNet3, UVR De-Reverb, Resemble Enhance with studio
-                    presets, and Demucs separation as independent non-destructive tracks.
+                    Run DeepFilterNet3, UVR De-Reverb, Sidon 48 kHz with condenser
+                    voicing, and Demucs separation as independent non-destructive tracks.
                   </p>
                 </div>
 

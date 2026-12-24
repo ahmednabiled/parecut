@@ -3,11 +3,9 @@ FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1
 ENV PIP_NO_CACHE_DIR=1
-# Resemble Enhance and pyannote load known checkpoints with older torch.load
-# semantics; torch 2.6+ defaults to weights_only=True.
+# pyannote loads known checkpoints with older torch.load semantics;
+# torch 2.6+ defaults to weights_only=True.
 ENV TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
-# DeepSpeed is only imported by Resemble Enhance's training module in this image.
-ENV DS_BUILD_OPS=0
 WORKDIR /worker
 
 RUN apt-get update \
@@ -54,116 +52,77 @@ PY
 # DeepFilterNet pins packaging<24, which conflicts with runpod's
 # packaging>=26.3. Its runtime code does not use that pin, so skip dependency
 # resolution for the pure-Python package and install its runtime deps above.
-RUN pip install --no-cache-dir --no-deps "deepfilternet==0.5.6"
-
-# Resemble Enhance is installed without its dependency pins: the package pins
-# torch 2.1.1, soundfile 0.12.1, and a full Gradio stack that conflict with the
-# worker image. Only the inference modules are used, so install their missing
-# runtime dependencies explicitly. pandas, matplotlib, omegaconf, rich, and
-# tabulate are already present from the main image stack.
-RUN pip install --no-cache-dir --no-deps "resemble-enhance==0.0.1"
-
-# DeepSpeed imports Triton while building metadata, which requires a GPU driver
-# the CI runner does not have. Install it with Triton hidden, disable its Triton
-# path permanently, then restore the Triton build torch expects.
-RUN pip uninstall -y triton \
-    && pip install --no-cache-dir --no-deps "deepspeed==0.18.9" \
-    && sed -i 's/HAS_TRITON = True/HAS_TRITON = False/' \
-        /usr/local/lib/python3.11/site-packages/deepspeed/__init__.py \
-    && pip install --no-cache-dir "triton==3.3.1" \
-    && pip install --no-cache-dir \
-        "hjson" \
-        "ninja" \
-        "py-cpuinfo" \
-        "nvidia-ml-py" \
-        "librosa==0.10.1" \
-        "resampy==0.4.2"
-
-# DeepSpeed checks whether its CUDA ops can be compiled on import, which needs a
-# toolkit this runtime image does not carry. Resemble only imports the training
-# classes, so mark the ops unavailable instead of probing for nvcc.
-RUN python - <<'PY'
-from pathlib import Path
-
-path = Path(
-    "/usr/local/lib/python3.11/site-packages/deepspeed/git_version_info.py"
-)
-source = path.read_text()
-needle = (
-    "for op_name, builder in ALL_OPS.items():\n"
-    "    op_compatible = builder.is_compatible()\n"
-    "    compatible_ops[op_name] = op_compatible\n"
-    '    compatible_ops["deepspeed_not_implemented"] = False\n'
-)
-if needle in source:
-    path.write_text(
-        source.replace(
-            needle, 'compatible_ops["deepspeed_not_implemented"] = False\n'
-        )
-    )
-print("patched deepspeed op compatibility check")
-PY
-
-RUN python - <<'PY'
-import deepspeed
-from resemble_enhance.enhancer.inference import enhance  # noqa: F401
-
-print("resemble import ok; deepspeed HAS_TRITON", deepspeed.HAS_TRITON)
-assert deepspeed.HAS_TRITON is False
-PY
+RUN pip install --no-cache-dir --no-deps "deepfilternet==0.5.6" \
+    && pip install --no-cache-dir "librosa==0.10.1" "resampy==0.4.2"
 
 # Bake model weights into the image so workers do not download them on every
 # cold start.
 RUN python -c "from df.enhance import init_df; init_df(log_file=None)"
 
+# Sidon v0.1 (MIT code + MIT weights, pinned commit) for multilingual 48 kHz
+# speech restoration, plus w2v-BERT 2.0 feature extractor config for offline runs.
 RUN python - <<'PY'
 from huggingface_hub import snapshot_download
+from transformers import SeamlessM4TFeatureExtractor
 
 snapshot_download(
-    "ResembleAI/resemble-enhance",
-    local_dir="/opt/resemble-enhance",
-    allow_patterns=["enhancer_stage2/**"],
+    "sarulab-speech/sidon-v0.1",
+    revision="b3b02d8bbd55fdbc410e6e46e76ef95ace4fbf52",
+    local_dir="/opt/sidon",
+    allow_patterns=[
+        "README.md",
+        "feature_extractor_cuda.pt",
+        "decoder_cuda.pt",
+        "feature_extractor_cpu.pt",
+        "decoder_cpu.pt",
+    ],
 )
+preprocessor = SeamlessM4TFeatureExtractor.from_pretrained("facebook/w2v-bert-2.0")
+preprocessor.save_pretrained("/opt/sidon/preprocessor")
+print("Sidon v0.1 weights and preprocessor baked to /opt/sidon")
 PY
 
-# Smoke-test the Resemble inference path so a broken dependency or checkpoint
-# fails the image build instead of the first user job.
+# Smoke-test Sidon v0.1 TorchScript checkpoints (CPU inference + CUDA archive
+# load check) so a broken checkpoint or torch mismatch fails the image build.
 RUN python - <<'PY'
-import wave
-from pathlib import Path
-
+import math
+import torch
 import torchaudio
-from resemble_enhance.enhancer.inference import enhance
+from transformers import SeamlessM4TFeatureExtractor
 
-with wave.open("/tmp/resemble_smoke.wav", "wb") as writer:
-    writer.setnchannels(1)
-    writer.setsampwidth(2)
-    writer.setframerate(44100)
-    writer.writeframes(b"\x00\x00" * 4410)
+# Verify CUDA TorchScript archives deserialize cleanly under this torch build.
+torch.jit.load("/opt/sidon/feature_extractor_cuda.pt", map_location="cpu")
+torch.jit.load("/opt/sidon/decoder_cuda.pt", map_location="cpu")
 
-wav, rate = torchaudio.load("/tmp/resemble_smoke.wav")
-out, out_rate = enhance(
-    dwav=wav.mean(0),
-    sr=rate,
-    device="cpu",
-    nfe=1,
-    solver="euler",
-    lambd=0.0,
-    tau=0.5,
-    run_dir=Path("/opt/resemble-enhance/enhancer_stage2"),
-)
-print("resemble enhance smoke:", tuple(out.shape), out_rate)
-Path("/tmp/resemble_smoke.wav").unlink(missing_ok=True)
+fe = torch.jit.load("/opt/sidon/feature_extractor_cpu.pt", map_location="cpu").eval()
+decoder = torch.jit.load("/opt/sidon/decoder_cpu.pt", map_location="cpu").eval()
+preprocessor = SeamlessM4TFeatureExtractor.from_pretrained("/opt/sidon/preprocessor")
+
+t = torch.arange(48000, dtype=torch.float32) / 48000.0
+wav = (0.5 * torch.sin(2.0 * math.pi * 220.0 * t)).view(1, -1)
+wav = torchaudio.functional.highpass_biquad(wav, 48000, 50.0)
+wav_16k = torchaudio.functional.resample(wav, 48000, 16000)
+wav_16k = torch.nn.functional.pad(wav_16k, (0, 24000)).view(-1)
+padded = torch.nn.functional.pad(wav_16k, (160, 160))
+inputs = preprocessor(padded.numpy(), sampling_rate=16000, return_tensors="pt")
+with torch.inference_mode():
+    features = fe(inputs["input_features"])["last_hidden_state"]
+    out = decoder(features.transpose(1, 2)).view(-1)[:-960][:48000]
+assert out.numel() == 48000, f"expected 48000 samples, got {out.numel()}"
+print("Sidon v0.1 smoke ok:", tuple(out.shape))
 PY
 
-# Verify the studio finishing and transcription normalization filters are available in this ffmpeg build.
+# Verify the condenser voicing, studio finishing, and transcription normalization filters are available in this ffmpeg build.
 RUN ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=440:duration=1" \
+    -af "highpass=f=65:poles=2,equalizer=f=110:t=q:w=0.85:g=3.50,equalizer=f=300:t=q:w=1.2:g=-2.20,equalizer=f=3200:t=q:w=1.0:g=1.80,treble=g=2.00:f=9500:t=q:w=0.7,deesser=i=0.280:m=0.5:f=0.5,acompressor=threshold=0.11220:ratio=2.80:attack=12.00:release=140.00:makeup=1:knee=3.0:detection=rms,alimiter=limit=0.89125:attack=5:release=50:level=false,loudnorm=I=-15.5:TP=-1.5:LRA=9.0" \
+    -ar 48000 -ac 1 /tmp/condenser_smoke.wav \
+    && ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=440:duration=1" \
     -af "highpass=f=75:poles=2,agate=threshold=0.01000:ratio=2.00:range=0.25119:attack=10:release=180:knee=3:detection=rms,equalizer=f=120:t=q:w=1:g=2,equalizer=f=320:t=q:w=1:g=-2,equalizer=f=3500:t=q:w=1:g=1.5,deesser=i=0.35:m=0.5:f=0.5,acompressor=threshold=0.126:ratio=2.5:attack=15:release=150:makeup=1:knee=2.5:detection=rms,alimiter=limit=0.891:attack=5:release=50:level=false,loudnorm=I=-16:TP=-1.5:LRA=11" \
     -ar 48000 -ac 1 /tmp/studio_smoke.wav \
     && ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=440:duration=1" \
     -af "dynaudnorm=f=150:g=5:p=0.9:m=15" \
     -ar 16000 -ac 1 /tmp/dynaudnorm_smoke.wav \
-    && rm -f /tmp/studio_smoke.wav /tmp/dynaudnorm_smoke.wav
+    && rm -f /tmp/condenser_smoke.wav /tmp/studio_smoke.wav /tmp/dynaudnorm_smoke.wav
 
 RUN python - <<'PY'
 from huggingface_hub import snapshot_download

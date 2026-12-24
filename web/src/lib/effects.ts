@@ -214,7 +214,7 @@ export const EFFECTS: EffectDefinition[] = [
     label: "Noise reduction",
     action: "Apply denoise",
     description:
-      "DeepFilterNet3 removes steady hiss, hum, and room tone and adds a cleaned track.",
+      "DeepFilterNet3 removes background hiss, hum, and room noise without altering or rebuilding a good mic.",
     producesAudio: true,
   },
   {
@@ -222,7 +222,7 @@ export const EFFECTS: EffectDefinition[] = [
     label: "AI enhancement",
     action: "Apply enhancement",
     description:
-      "De-Reverb strips room echo and Resemble Enhance restores bandwidth at 44.1 kHz.",
+      "Standalone studio chain: removes noise and room echo, restores 48 kHz voice clarity with Sidon, and finishes with warm condenser-mic voicing.",
     producesAudio: true,
   },
   {
