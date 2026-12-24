@@ -3,6 +3,7 @@ import {
   createStudioDspChain,
   dbToGain,
   encodeWav,
+  renderMixWav,
   type RealtimeStudioParams,
 } from "./studioDsp";
 
@@ -304,5 +305,107 @@ describe("encodeWav", () => {
       16384, -32768,
       32767, 0,
     ]);
+  });
+});
+
+describe("renderMixWav", () => {
+  it("routes each track through its own Studio DSP chain into a master safety limiter", async () => {
+    const createdOffline: Array<ReturnType<typeof createMockAudioContext> & {
+      sources: Array<{ buffer: unknown; connect: ReturnType<typeof vi.fn>; start: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }>;
+      destination: { kind: "destination" };
+    }> = [];
+
+    const makeBuffer = (length: number, sr: number) =>
+      ({
+        numberOfChannels: 1,
+        sampleRate: sr,
+        length,
+        getChannelData: () => new Float32Array(length),
+      }) as unknown as AudioBuffer;
+
+    const originalFetch = globalThis.fetch;
+    const win = window as unknown as {
+      AudioContext?: unknown;
+      OfflineAudioContext?: unknown;
+    };
+    const originalAudio = win.AudioContext;
+    const originalOffline = win.OfflineAudioContext;
+
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => new ArrayBuffer(8),
+    })) as unknown as typeof fetch;
+
+    win.AudioContext = class FakeAudioContext {
+      state = "running";
+      decodeAudioData = vi.fn(async () => makeBuffer(4, 48000));
+      close = vi.fn(async () => undefined);
+    };
+
+    win.OfflineAudioContext = class FakeOfflineAudioContext {
+      destination = { kind: "destination" as const };
+      sources: Array<{ buffer: unknown; connect: ReturnType<typeof vi.fn>; start: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
+      private mock: ReturnType<typeof createMockAudioContext>;
+      currentTime: number;
+      sampleRate: number;
+
+      constructor(_ch: number, _len: number, sr: number) {
+        this.mock = createMockAudioContext(0, sr);
+        this.currentTime = 0;
+        this.sampleRate = sr;
+        createdOffline.push(
+          Object.assign(this.mock, {
+            sources: this.sources,
+            destination: this.destination,
+          }),
+        );
+      }
+
+      createGain() {
+        return this.mock.rawCtx.createGain();
+      }
+      createBiquadFilter() {
+        return this.mock.rawCtx.createBiquadFilter();
+      }
+      createDynamicsCompressor() {
+        return this.mock.rawCtx.createDynamicsCompressor();
+      }
+      createBufferSource() {
+        const src = {
+          buffer: null as unknown,
+          connect: vi.fn(),
+          start: vi.fn(),
+          disconnect: vi.fn(),
+        };
+        this.sources.push(src);
+        return src;
+      }
+      async startRendering() {
+        return makeBuffer(4, this.sampleRate);
+      }
+    };
+
+    try {
+      const blob = await renderMixWav([
+        { src: "/track-a.wav", params: { ...ACTIVE_PARAMS, enabled: true, gain_db: -6 } },
+        { src: "/track-b.wav", params: { ...ACTIVE_PARAMS, enabled: true, gain_db: 3 } },
+      ]);
+      expect(blob.type).toBe("audio/wav");
+      expect(createdOffline).toHaveLength(1);
+      const offline = createdOffline[0];
+      expect(offline.sources).toHaveLength(2);
+      expect(offline.gainNodes).toHaveLength(2);
+      expect(offline.gainNodes[0].gain.value).toBeCloseTo(dbToGain(-6), 5);
+      expect(offline.gainNodes[1].gain.value).toBeCloseTo(dbToGain(3), 5);
+      // 1 master safety limiter (-0.5 dB) + 2 tracks * 2 compressors (comp + limiter) = 5
+      expect(offline.compressors).toHaveLength(5);
+      expect(offline.compressors[0].threshold.value).toBe(-0.5);
+      expect(offline.compressors[0].connect).toHaveBeenCalledWith(offline.destination);
+    } finally {
+      globalThis.fetch = originalFetch;
+      win.AudioContext = originalAudio;
+      win.OfflineAudioContext = originalOffline;
+    }
   });
 });

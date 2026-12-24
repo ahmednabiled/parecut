@@ -283,11 +283,18 @@ export async function renderStudioWav(
   audioUrl: string,
   params: RealtimeStudioParams,
 ): Promise<Blob> {
-  const OfflineCtor = getOfflineAudioContextCtor();
-  if (!OfflineCtor) {
-    throw new Error("Web Audio OfflineAudioContext is not supported in this browser.");
-  }
+  return renderMixWav([{ src: audioUrl, params }]);
+}
 
+export interface MixTrackInput {
+  src: string;
+  params: RealtimeStudioParams;
+}
+
+async function fetchAndDecodeAudio(
+  audioUrl: string,
+  OfflineCtor: OfflineAudioContextCtor,
+): Promise<AudioBuffer> {
   const response = await fetch(audioUrl, { credentials: "same-origin" });
   if (!response.ok) {
     throw new Error(`Failed to fetch audio (${response.status})`);
@@ -295,42 +302,87 @@ export async function renderStudioWav(
   const encodedBytes = await response.arrayBuffer();
 
   const AudioCtor = getAudioContextCtor();
-  let decoded: AudioBuffer;
   if (AudioCtor) {
     const decodeCtx = new AudioCtor();
     try {
-      decoded = await decodeCtx.decodeAudioData(encodedBytes.slice(0));
+      return await decodeCtx.decodeAudioData(encodedBytes.slice(0));
     } finally {
       if (decodeCtx.state !== "closed") {
         await decodeCtx.close().catch(() => undefined);
       }
     }
-  } else {
-    const decodeCtx = new OfflineCtor(1, 1, 44100);
-    decoded = await decodeCtx.decodeAudioData(encodedBytes.slice(0));
+  }
+  const decodeCtx = new OfflineCtor(1, 1, 44100);
+  return decodeCtx.decodeAudioData(encodedBytes.slice(0));
+}
+
+export async function renderMixWav(tracks: MixTrackInput[]): Promise<Blob> {
+  if (tracks.length === 0) {
+    throw new Error("No audio tracks selected to export.");
   }
 
-  if (decoded.length === 0 || decoded.numberOfChannels === 0) {
-    return encodeWav(decoded);
+  const OfflineCtor = getOfflineAudioContextCtor();
+  if (!OfflineCtor) {
+    throw new Error("Web Audio OfflineAudioContext is not supported in this browser.");
   }
 
-  const offlineCtx = new OfflineCtor(
-    decoded.numberOfChannels,
-    decoded.length,
-    decoded.sampleRate,
+  const decodedTracks = await Promise.all(
+    tracks.map(async (track) => ({
+      params: track.params,
+      buffer: await fetchAndDecodeAudio(track.src, OfflineCtor),
+    })),
   );
-  const source = offlineCtx.createBufferSource();
-  source.buffer = decoded;
-  const chain = createStudioDspChain(offlineCtx, params);
+
+  const nonEmpty = decodedTracks.filter(
+    ({ buffer }) => buffer.length > 0 && buffer.numberOfChannels > 0,
+  );
+  if (nonEmpty.length === 0) {
+    return encodeWav(decodedTracks[0].buffer);
+  }
+
+  const sampleRate = Math.max(...nonEmpty.map(({ buffer }) => buffer.sampleRate));
+  const numChannels = Math.max(
+    ...nonEmpty.map(({ buffer }) => buffer.numberOfChannels),
+  );
+  const maxDuration = Math.max(
+    ...nonEmpty.map(({ buffer }) => buffer.length / buffer.sampleRate),
+  );
+  const totalFrames = Math.max(1, Math.ceil(maxDuration * sampleRate));
+
+  const offlineCtx = new OfflineCtor(numChannels, totalFrames, sampleRate);
+  const sources: AudioBufferSourceNode[] = [];
+  const chains: StudioDspChain[] = [];
+  let masterLimiter: DynamicsCompressorNode | null = null;
+  let destination: AudioNode = offlineCtx.destination;
+
+  if (nonEmpty.length > 1) {
+    // Protect against digital clipping when summing multiple unmuted tracks.
+    masterLimiter = offlineCtx.createDynamicsCompressor();
+    masterLimiter.threshold.value = -0.5;
+    masterLimiter.ratio.value = LIMITER_RATIO;
+    masterLimiter.attack.value = LIMITER_ATTACK_S;
+    masterLimiter.release.value = LIMITER_RELEASE_S;
+    masterLimiter.knee.value = LIMITER_KNEE_DB;
+    masterLimiter.connect(offlineCtx.destination);
+    destination = masterLimiter;
+  }
 
   try {
-    source.connect(chain.input);
-    chain.output.connect(offlineCtx.destination);
-    source.start(0);
+    for (const { buffer, params } of nonEmpty) {
+      const source = offlineCtx.createBufferSource();
+      source.buffer = buffer;
+      const chain = createStudioDspChain(offlineCtx, params);
+      source.connect(chain.input);
+      chain.output.connect(destination);
+      source.start(0);
+      sources.push(source);
+      chains.push(chain);
+    }
     const rendered = await offlineCtx.startRendering();
     return encodeWav(rendered);
   } finally {
-    chain.disconnect();
-    safeDisconnect(source);
+    for (const chain of chains) chain.disconnect();
+    for (const source of sources) safeDisconnect(source);
+    if (masterLimiter) safeDisconnect(masterLimiter);
   }
 }

@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { formatMediaTime } from "../../lib/format";
+import type { RealtimeStudioParams } from "../../lib/studioDsp";
 import {
   clampViewport,
   clientXToTime,
@@ -40,6 +41,7 @@ interface TimelineProps {
   onTogglePlay: () => void;
   levels: { left: number; right: number };
   processing: ProcessingRun[];
+  studioParamsByTrack?: Record<string, RealtimeStudioParams>;
 }
 
 interface PeaksResponse {
@@ -298,6 +300,7 @@ const TrackRow = memo(function TrackRow({
   tone,
   isMuted,
   isSelected,
+  trackStudio,
   isPendingDelete,
   deleting,
   waveWidth,
@@ -316,6 +319,7 @@ const TrackRow = memo(function TrackRow({
   tone: TrackTone;
   isMuted: boolean;
   isSelected: boolean;
+  trackStudio?: RealtimeStudioParams;
   isPendingDelete: boolean;
   deleting: boolean;
   waveWidth: number;
@@ -430,6 +434,19 @@ const TrackRow = memo(function TrackRow({
                   />
                 ) : null}
                 <span className="truncate">{track.label}</span>
+                {trackStudio?.enabled ? (
+                  <span
+                    className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] leading-none ${
+                      isSelected
+                        ? "bg-black/15 text-[#0b0b0b]"
+                        : "border border-outline-variant bg-surface-container-high text-on-surface"
+                    }`}
+                  >
+                    {Math.abs(trackStudio.gain_db) >= 0.05
+                      ? `FX ${trackStudio.gain_db > 0 ? "+" : ""}${trackStudio.gain_db.toFixed(1)} dB`
+                      : "FX"}
+                  </span>
+                ) : null}
               </span>
             </button>
             {track.artifact ? (
@@ -675,6 +692,7 @@ function Timeline({
   onTogglePlay,
   levels,
   processing,
+  studioParamsByTrack,
 }: TimelineProps) {
   const interactionRef = useRef<HTMLDivElement | null>(null);
   const laneRef = useRef<HTMLDivElement | null>(null);
@@ -1181,6 +1199,7 @@ function Timeline({
                   tone={TRACK_TONES[index % TRACK_TONES.length]}
                   isMuted={Boolean(muted[track.id])}
                   isSelected={selectedTrackId === track.id}
+                  trackStudio={studioParamsByTrack?.[track.id]}
                   isPendingDelete={pendingDelete === track.id}
                   deleting={deletingTrackId === track.id}
                   waveWidth={usableWidth}

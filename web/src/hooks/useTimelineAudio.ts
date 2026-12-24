@@ -36,7 +36,7 @@ export function useTimelineAudio(
   tracks: TimelineTrack[],
   muted: Record<string, boolean>,
   duration: number,
-  studioParams?: RealtimeStudioParams,
+  studioParamsByTrack?: Record<string, RealtimeStudioParams>,
 ) {
   const elements = useRef(new Map<string, HTMLAudioElement>());
   const refCallbacks = useRef(
@@ -45,8 +45,10 @@ export function useTimelineAudio(
   const contextRef = useRef<AudioContext | null>(null);
   const sourcesRef = useRef(new Map<string, MediaElementAudioSourceNode>());
   const gainsRef = useRef(new Map<string, GainNode>());
-  const dspChainRef = useRef<StudioDspChain | null>(null);
-  const studioParamsRef = useRef<RealtimeStudioParams | undefined>(studioParams);
+  const dspChainsRef = useRef(new Map<string, StudioDspChain>());
+  const studioParamsByTrackRef = useRef<
+    Record<string, RealtimeStudioParams> | undefined
+  >(studioParamsByTrack);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const analyserDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -112,6 +114,11 @@ export function useTimelineAudio(
             // Already disconnected.
           }
           gainsRef.current.delete(id);
+        }
+        const chain = dspChainsRef.current.get(id);
+        if (chain) {
+          chain.disconnect();
+          dspChainsRef.current.delete(id);
         }
       };
       refCallbacks.current.set(id, callback);
@@ -252,29 +259,27 @@ export function useTimelineAudio(
       const analyser = context.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.7;
-      const dspChain = createStudioDspChain(
-        context,
-        studioParamsRef.current ?? BYPASSED_STUDIO_PARAMS,
-      );
-      dspChain.output.connect(analyser);
       analyser.connect(context.destination);
       contextRef.current = context;
-      dspChainRef.current = dspChain;
       analyserRef.current = analyser;
     }
 
     const context = contextRef.current;
+    const analyser = analyserRef.current as AnalyserNode;
     for (const [id, element] of elements.current) {
       if (!sourcesRef.current.has(id)) {
         try {
           const source = context.createMediaElementSource(element);
           const gain = context.createGain();
+          const trackParams =
+            studioParamsByTrackRef.current?.[id] ?? BYPASSED_STUDIO_PARAMS;
+          const chain = createStudioDspChain(context, trackParams);
           source.connect(gain);
-          const destination =
-            dspChainRef.current?.input ?? (analyserRef.current as AnalyserNode);
-          gain.connect(destination);
+          gain.connect(chain.input);
+          chain.output.connect(analyser);
           sourcesRef.current.set(id, source);
           gainsRef.current.set(id, gain);
+          dspChainsRef.current.set(id, chain);
         } catch {
           // A media element can only be connected once; ignore failures.
         }
@@ -486,14 +491,17 @@ export function useTimelineAudio(
   }, [muted, pickMaster]);
 
   useEffect(() => {
-    studioParamsRef.current = studioParams;
-    dspChainRef.current?.update(studioParams ?? BYPASSED_STUDIO_PARAMS);
-  }, [studioParams]);
+    studioParamsByTrackRef.current = studioParamsByTrack;
+    for (const [id, chain] of dspChainsRef.current) {
+      chain.update(studioParamsByTrack?.[id] ?? BYPASSED_STUDIO_PARAMS);
+    }
+  }, [studioParamsByTrack]);
 
   useEffect(() => {
     const trackedElements = elements.current;
     const trackedSources = sourcesRef.current;
     const trackedGains = gainsRef.current;
+    const trackedChains = dspChainsRef.current;
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       for (const element of trackedElements.values()) element.pause();
@@ -513,8 +521,10 @@ export function useTimelineAudio(
         }
       }
       trackedGains.clear();
-      dspChainRef.current?.disconnect();
-      dspChainRef.current = null;
+      for (const chain of trackedChains.values()) {
+        chain.disconnect();
+      }
+      trackedChains.clear();
       try {
         analyserRef.current?.disconnect();
       } catch {

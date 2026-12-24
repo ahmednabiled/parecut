@@ -8,20 +8,24 @@ import {
   DEFAULT_STUDIO_PARAMS,
   STUDIO_PRESETS,
 } from "../../lib/effects";
-import type { RealtimeStudioParams } from "../../lib/studioDsp";
+import type { MixTrackInput, RealtimeStudioParams } from "../../lib/studioDsp";
 import Inspector from "./Inspector";
+import type { ActiveMixTrack } from "./StudioEffectsPanel";
 
 const renderStudioWavMock = vi.fn<
   (audioUrl: string, params: RealtimeStudioParams) => Promise<Blob>
 >();
+const renderMixWavMock = vi.fn<(tracks: MixTrackInput[]) => Promise<Blob>>();
 
 vi.mock("../../lib/studioDsp", () => ({
   renderStudioWav: (...args: [string, RealtimeStudioParams]) =>
     renderStudioWavMock(...args),
+  renderMixWav: (...args: [MixTrackInput[]]) => renderMixWavMock(...args),
 }));
 
 beforeEach(() => {
   renderStudioWavMock.mockReset();
+  renderMixWavMock.mockReset();
 });
 
 function renderInspector(
@@ -32,6 +36,7 @@ function renderInspector(
     initialStudio?: RealtimeStudioParams;
     selectedTrackSrc?: string | null;
     selectedTrackLabel?: string;
+    activeMixTracks?: ActiveMixTrack[];
   },
 ) {
   function Harness() {
@@ -54,6 +59,7 @@ function renderInspector(
           selectedTrackLabel={options?.selectedTrackLabel ?? "Original audio"}
           studioParams={studioParams}
           onStudioChange={setStudioParams}
+          activeMixTracks={options?.activeMixTracks}
           error={null}
           shortfall={options?.shortfall ?? null}
           transcriptJob={null}
@@ -428,6 +434,63 @@ describe("Studio effects panel", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "Decode failed",
       );
+    } finally {
+      clickSpy.mockRestore();
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
+  it("shows track-scoped status and exports a multi-track mix when 2+ tracks are unmuted", async () => {
+    const broadcastPreset = STUDIO_PRESETS.find((p) => p.id === "broadcast")!;
+    const mixTracks: ActiveMixTrack[] = [
+      {
+        id: "t-clean",
+        label: "Denoised Audio",
+        src: "/api/jobs/run-1/artifacts/a1/content",
+        params: { ...DEFAULT_STUDIO_PARAMS, enabled: true, gain_db: -4 },
+      },
+      {
+        id: "t-enhance",
+        label: "AI Enhanced Audio",
+        src: "/api/jobs/run-2/artifacts/a2/content",
+        params: { ...broadcastPreset.params, gain_db: -2 },
+      },
+    ];
+    renderMixWavMock.mockResolvedValueOnce(
+      new Blob(["mix-wav"], { type: "audio/wav" }),
+    );
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mix-wav");
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      renderInspector(vi.fn(), {
+        initialStudio: mixTracks[1].params,
+        selectedTrackSrc: mixTracks[1].src,
+        selectedTrackLabel: "AI Enhanced Audio",
+        activeMixTracks: mixTracks,
+      });
+      const user = userEvent.setup();
+
+      expect(
+        screen.getByText(/active on ai enhanced audio/i),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: /studio effects/i }));
+      await user.click(
+        screen.getByRole("button", { name: "Export mix (2)" }),
+      );
+      await waitFor(() => {
+        expect(renderMixWavMock).toHaveBeenCalledWith(mixTracks);
+        expect(clickSpy).toHaveBeenCalledTimes(1);
+      });
+      const clickedAnchor = clickSpy.mock.instances[0] as HTMLAnchorElement;
+      expect(clickedAnchor.download).toBe("parecut-mix.wav");
     } finally {
       clickSpy.mockRestore();
       URL.createObjectURL = originalCreate;

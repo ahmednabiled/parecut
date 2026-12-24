@@ -183,89 +183,106 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function readStoredStudio(storageKey: string | null): RealtimeStudioParams {
-  if (!storageKey) return DEFAULT_STUDIO_PARAMS;
+function sanitizeStudioParams(raw: unknown): RealtimeStudioParams {
+  if (!raw || typeof raw !== "object") return DEFAULT_STUDIO_PARAMS;
+  const record = raw as Partial<Record<keyof RealtimeStudioParams, unknown>>;
+  return {
+    enabled:
+      typeof record.enabled === "boolean"
+        ? record.enabled
+        : DEFAULT_STUDIO_PARAMS.enabled,
+    gain_db: clamp(
+      numberOr(record.gain_db, DEFAULT_STUDIO_PARAMS.gain_db),
+      -24,
+      24,
+    ),
+    highpass_hz: clamp(
+      numberOr(record.highpass_hz, DEFAULT_STUDIO_PARAMS.highpass_hz),
+      20,
+      300,
+    ),
+    body_db: clamp(
+      numberOr(record.body_db, DEFAULT_STUDIO_PARAMS.body_db),
+      -12,
+      12,
+    ),
+    mud_db: clamp(
+      numberOr(record.mud_db, DEFAULT_STUDIO_PARAMS.mud_db),
+      -12,
+      6,
+    ),
+    presence_db: clamp(
+      numberOr(record.presence_db, DEFAULT_STUDIO_PARAMS.presence_db),
+      -12,
+      12,
+    ),
+    deesser: clamp(
+      numberOr(record.deesser, DEFAULT_STUDIO_PARAMS.deesser),
+      0,
+      1,
+    ),
+    compressor_threshold_db: clamp(
+      numberOr(
+        record.compressor_threshold_db,
+        DEFAULT_STUDIO_PARAMS.compressor_threshold_db,
+      ),
+      -60,
+      0,
+    ),
+    compressor_ratio: clamp(
+      numberOr(
+        record.compressor_ratio,
+        DEFAULT_STUDIO_PARAMS.compressor_ratio,
+      ),
+      1,
+      20,
+    ),
+    compressor_attack_ms: clamp(
+      numberOr(
+        record.compressor_attack_ms,
+        DEFAULT_STUDIO_PARAMS.compressor_attack_ms,
+      ),
+      0.1,
+      200,
+    ),
+    compressor_release_ms: clamp(
+      numberOr(
+        record.compressor_release_ms,
+        DEFAULT_STUDIO_PARAMS.compressor_release_ms,
+      ),
+      10,
+      2000,
+    ),
+    limiter_db: clamp(
+      numberOr(record.limiter_db, DEFAULT_STUDIO_PARAMS.limiter_db),
+      -12,
+      0,
+    ),
+  };
+}
+
+function readStoredStudioMap(
+  storageKey: string | null,
+): Record<string, RealtimeStudioParams> {
+  if (!storageKey) return {};
   try {
     const raw = window.localStorage.getItem(storageKey);
-    if (!raw) return DEFAULT_STUDIO_PARAMS;
+    if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return DEFAULT_STUDIO_PARAMS;
-    const record = parsed as Partial<Record<keyof RealtimeStudioParams, unknown>>;
-    return {
-      enabled:
-        typeof record.enabled === "boolean"
-          ? record.enabled
-          : DEFAULT_STUDIO_PARAMS.enabled,
-      gain_db: clamp(
-        numberOr(record.gain_db, DEFAULT_STUDIO_PARAMS.gain_db),
-        -24,
-        24,
-      ),
-      highpass_hz: clamp(
-        numberOr(record.highpass_hz, DEFAULT_STUDIO_PARAMS.highpass_hz),
-        20,
-        300,
-      ),
-      body_db: clamp(
-        numberOr(record.body_db, DEFAULT_STUDIO_PARAMS.body_db),
-        -12,
-        12,
-      ),
-      mud_db: clamp(
-        numberOr(record.mud_db, DEFAULT_STUDIO_PARAMS.mud_db),
-        -12,
-        6,
-      ),
-      presence_db: clamp(
-        numberOr(record.presence_db, DEFAULT_STUDIO_PARAMS.presence_db),
-        -12,
-        12,
-      ),
-      deesser: clamp(
-        numberOr(record.deesser, DEFAULT_STUDIO_PARAMS.deesser),
-        0,
-        1,
-      ),
-      compressor_threshold_db: clamp(
-        numberOr(
-          record.compressor_threshold_db,
-          DEFAULT_STUDIO_PARAMS.compressor_threshold_db,
-        ),
-        -60,
-        0,
-      ),
-      compressor_ratio: clamp(
-        numberOr(
-          record.compressor_ratio,
-          DEFAULT_STUDIO_PARAMS.compressor_ratio,
-        ),
-        1,
-        20,
-      ),
-      compressor_attack_ms: clamp(
-        numberOr(
-          record.compressor_attack_ms,
-          DEFAULT_STUDIO_PARAMS.compressor_attack_ms,
-        ),
-        0.1,
-        200,
-      ),
-      compressor_release_ms: clamp(
-        numberOr(
-          record.compressor_release_ms,
-          DEFAULT_STUDIO_PARAMS.compressor_release_ms,
-        ),
-        10,
-        2000,
-      ),
-      limiter_db: clamp(
-        numberOr(record.limiter_db, DEFAULT_STUDIO_PARAMS.limiter_db),
-        -12,
-        0,
-      ),
-    };
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: Record<string, RealtimeStudioParams> = {};
+    for (const [trackId, value] of Object.entries(
+      parsed as Record<string, unknown>,
+    )) {
+      if (value && typeof value === "object") {
+        result[trackId] = sanitizeStudioParams(value);
+      }
+    }
+    return result;
   } catch {
-    return DEFAULT_STUDIO_PARAMS;
+    return {};
   }
 }
 
@@ -290,30 +307,17 @@ export default function JobEditor() {
     key: string | null;
     edits: Record<string, string>;
   } | null>(null);
-  const studioStorageKey = id ? `parecut-studio:${id}` : null;
+  const studioStorageKey = id ? `parecut-studio-tracks:${id}` : null;
   const [studioState, setStudioState] = useState<{
     key: string | null;
-    params: RealtimeStudioParams;
+    byTrack: Record<string, RealtimeStudioParams>;
   } | null>(null);
-  const studioParams = useMemo(
+  const studioParamsByTrack = useMemo(
     () =>
       studioState && studioState.key === studioStorageKey
-        ? studioState.params
-        : readStoredStudio(studioStorageKey),
+        ? studioState.byTrack
+        : readStoredStudioMap(studioStorageKey),
     [studioState, studioStorageKey],
-  );
-  const handleStudioChange = useCallback(
-    (next: RealtimeStudioParams) => {
-      if (studioStorageKey) {
-        try {
-          window.localStorage.setItem(studioStorageKey, JSON.stringify(next));
-        } catch {
-          // Persistence is best effort.
-        }
-      }
-      setStudioState({ key: studioStorageKey, params: next });
-    },
-    [studioStorageKey],
   );
   const [applyError, setApplyError] = useState<string | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -388,6 +392,28 @@ export default function JobEditor() {
     [tracks, selectedTrackId],
   );
   const activeTrackId = selectedTrack?.id ?? "original";
+  const selectedStudioParams =
+    studioParamsByTrack[activeTrackId] ?? DEFAULT_STUDIO_PARAMS;
+  const handleStudioChange = useCallback(
+    (next: RealtimeStudioParams) => {
+      const updated = {
+        ...studioParamsByTrack,
+        [activeTrackId]: next,
+      };
+      if (studioStorageKey) {
+        try {
+          window.localStorage.setItem(
+            studioStorageKey,
+            JSON.stringify(updated),
+          );
+        } catch {
+          // Persistence is best effort.
+        }
+      }
+      setStudioState({ key: studioStorageKey, byTrack: updated });
+    },
+    [activeTrackId, studioParamsByTrack, studioStorageKey],
+  );
   const transcriptSource = useMemo(
     () => locateTranscript(project, effects, activeTrackId),
     [project, effects, activeTrackId],
@@ -459,11 +485,23 @@ export default function JobEditor() {
       ) as Record<string, boolean>,
     [tracks, muted],
   );
+  const activeMixTracks = useMemo(
+    () =>
+      tracks
+        .filter((track) => !mutedTracks[track.id])
+        .map((track) => ({
+          id: track.id,
+          label: track.label,
+          src: track.src,
+          params: studioParamsByTrack[track.id] ?? DEFAULT_STUDIO_PARAMS,
+        })),
+    [tracks, mutedTracks, studioParamsByTrack],
+  );
   const audio = useTimelineAudio(
     tracks,
     mutedTracks,
     duration > 0 ? duration : 3600,
-    studioParams,
+    studioParamsByTrack,
   );
 
   const applyMutation = useMutation({
@@ -1098,6 +1136,7 @@ export default function JobEditor() {
             onTogglePlay={audio.toggle}
             levels={audio.levels}
             processing={processing}
+            studioParamsByTrack={studioParamsByTrack}
           />
         </div>
 
@@ -1113,8 +1152,9 @@ export default function JobEditor() {
           inputLabel={selectedTrack?.label ?? "Original audio"}
           selectedTrackSrc={selectedTrack?.src ?? null}
           selectedTrackLabel={selectedTrack?.label ?? "Original audio"}
-          studioParams={studioParams}
+          studioParams={selectedStudioParams}
           onStudioChange={handleStudioChange}
+          activeMixTracks={activeMixTracks}
           error={applyError}
           shortfall={shortfall}
           transcriptJob={transcriptSource?.job ?? sourceTranscript?.job ?? null}
