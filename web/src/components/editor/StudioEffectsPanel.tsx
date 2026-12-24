@@ -4,14 +4,25 @@ import {
   STUDIO_PRESETS,
   type StudioPreset,
 } from "../../lib/effects";
-import { renderStudioWav, type RealtimeStudioParams } from "../../lib/studioDsp";
+import {
+  renderMixWav,
+  renderStudioWav,
+  type MixTrackInput,
+  type RealtimeStudioParams,
+} from "../../lib/studioDsp";
 import Icon from "../Icon";
+
+export interface ActiveMixTrack extends MixTrackInput {
+  id: string;
+  label: string;
+}
 
 interface StudioEffectsPanelProps {
   params: RealtimeStudioParams;
   onChange: (next: RealtimeStudioParams) => void;
   trackSrc: string | null;
   trackLabel: string;
+  mixTracks?: ActiveMixTrack[];
   embedded?: boolean;
 }
 
@@ -109,12 +120,15 @@ function StudioEffectsPanel({
   onChange,
   trackSrc,
   trackLabel,
+  mixTracks,
   embedded = false,
 }: StudioEffectsPanelProps) {
   const [open, setOpen] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [exporting, setExporting] = useState<"track" | "mix" | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const activeMixCount = mixTracks?.length ?? 0;
+  const canExportMix = activeMixCount >= 2;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -130,20 +144,24 @@ function StudioEffectsPanel({
     onChange({ ...params, [key]: value });
   }
 
+  function triggerDownload(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   async function handleExport() {
     if (!trackSrc || exporting) return;
-    setExporting(true);
+    setExporting("track");
     setExportError(null);
     try {
       const blob = await renderStudioWav(trackSrc, params);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = toDownloadName(trackLabel);
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      triggerDownload(blob, toDownloadName(trackLabel));
     } catch (error) {
       if (mountedRef.current) {
         setExportError(
@@ -154,7 +172,29 @@ function StudioEffectsPanel({
       }
     } finally {
       if (mountedRef.current) {
-        setExporting(false);
+        setExporting(null);
+      }
+    }
+  }
+
+  async function handleExportMix() {
+    if (!mixTracks || mixTracks.length < 2 || exporting) return;
+    setExporting("mix");
+    setExportError(null);
+    try {
+      const blob = await renderMixWav(mixTracks);
+      triggerDownload(blob, "parecut-mix.wav");
+    } catch (error) {
+      if (mountedRef.current) {
+        setExportError(
+          error instanceof Error
+            ? error.message
+            : "Could not export mixed WAV.",
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setExporting(null);
       }
     }
   }
@@ -192,10 +232,10 @@ function StudioEffectsPanel({
                 Real-time
               </span>
             </span>
-            <span className="mt-1 block text-[12px] leading-5 text-on-surface-variant">
+            <span className="mt-1 block truncate text-[12px] leading-5 text-on-surface-variant">
               {params.enabled
-                ? "Active during playback with zero credits."
-                : "Off. Expand or toggle on to shape playback."}
+                ? `Active on ${trackLabel} · live playback, zero credits.`
+                : `Off on ${trackLabel}. Expand or toggle on to shape this track.`}
             </span>
           </span>
           <Icon
@@ -387,22 +427,45 @@ function StudioEffectsPanel({
               Reset
             </button>
 
-            <button
-              type="button"
-              disabled={!trackSrc || exporting}
-              onClick={() => void handleExport()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-[20px] bg-primary px-3 text-[12px] font-medium text-on-primary transition-colors duration-150 ease-standard hover:bg-on-surface disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {exporting ? (
-                <span
-                  className="size-3 animate-spin rounded-full border-[1.5px] border-on-primary/30 border-t-on-primary"
-                  aria-hidden="true"
-                />
-              ) : (
-                <Icon name="download" size={14} />
-              )}
-              {exporting ? "Exporting…" : "Export WAV"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {canExportMix ? (
+                <button
+                  type="button"
+                  disabled={exporting !== null}
+                  onClick={() => void handleExportMix()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[20px] border border-outline px-3 text-[12px] font-medium text-on-surface transition-colors duration-150 ease-standard hover:border-on-surface hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {exporting === "mix" ? (
+                    <span
+                      className="size-3 animate-spin rounded-full border-[1.5px] border-on-surface/30 border-t-on-surface"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Icon name="download" size={14} />
+                  )}
+                  {exporting === "mix"
+                    ? "Exporting mix…"
+                    : `Export mix (${activeMixCount})`}
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                disabled={!trackSrc || exporting !== null}
+                onClick={() => void handleExport()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[20px] bg-primary px-3 text-[12px] font-medium text-on-primary transition-colors duration-150 ease-standard hover:bg-on-surface disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {exporting === "track" ? (
+                  <span
+                    className="size-3 animate-spin rounded-full border-[1.5px] border-on-primary/30 border-t-on-primary"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Icon name="download" size={14} />
+                )}
+                {exporting === "track" ? "Exporting…" : "Export WAV"}
+              </button>
+            </div>
           </div>
         </>
       ) : null}

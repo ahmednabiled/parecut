@@ -27,7 +27,9 @@ import type { RealtimeStudioParams } from "../../lib/studioDsp";
 import CreditAmount from "../CreditAmount";
 import Icon from "../Icon";
 import SpeakerRoles from "../SpeakerRoles";
-import StudioEffectsPanel from "./StudioEffectsPanel";
+import StudioEffectsPanel, {
+  type ActiveMixTrack,
+} from "./StudioEffectsPanel";
 
 interface Shortfall {
   required: number;
@@ -52,6 +54,7 @@ interface InspectorProps {
   selectedTrackLabel: string;
   studioParams: RealtimeStudioParams;
   onStudioChange: (next: RealtimeStudioParams) => void;
+  activeMixTracks?: ActiveMixTrack[];
   error: string | null;
   shortfall: Shortfall | null;
   transcriptJob: Job | null;
@@ -364,6 +367,7 @@ function Inspector({
   selectedTrackLabel,
   studioParams,
   onStudioChange,
+  activeMixTracks,
   error,
   shortfall,
   transcriptJob,
@@ -598,6 +602,7 @@ function Inspector({
         onChange={onStudioChange}
         trackSrc={selectedTrackSrc}
         trackLabel={selectedTrackLabel}
+        mixTracks={activeMixTracks}
       />
 
       <section
