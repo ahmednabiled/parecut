@@ -455,8 +455,12 @@ function Inspector({
   const primaryEffects = EFFECTS.filter(
     (definition) => definition.name === "noise_reduction",
   );
+  const enhanceEffects = EFFECTS.filter(
+    (definition) => definition.name === "enhance",
+  );
   const secondaryEffects = EFFECTS.filter(
-    (definition) => definition.name !== "noise_reduction",
+    (definition) =>
+      definition.name !== "noise_reduction" && definition.name !== "enhance",
   );
 
   function renderEffectRow(definition: EffectDefinition) {
@@ -595,6 +599,15 @@ function Inspector({
         trackSrc={selectedTrackSrc}
         trackLabel={selectedTrackLabel}
       />
+
+      <section
+        aria-label="AI enhancement"
+        className="min-w-0 rounded-xl border border-outline-variant bg-surface-container p-5"
+      >
+        <div>
+          {enhanceEffects.map(renderEffectRow)}
+        </div>
+      </section>
 
       <section className="min-w-0 rounded-xl border border-outline-variant bg-surface-container p-5">
         <div>

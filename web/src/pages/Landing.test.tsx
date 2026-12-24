@@ -44,7 +44,7 @@ describe("Landing", () => {
 
     await userEvent.click(screen.getByRole("button", { name: /01 restore/i }));
     expect(
-      screen.getByText(/strip room noise and finish dialogue to -16 lufs/i),
+      screen.getByText(/restore studio clarity with warm condenser voicing/i),
     ).toBeInTheDocument();
 
     await userEvent.click(

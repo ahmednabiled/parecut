@@ -27,7 +27,7 @@ const EFFECT_RATES = [
     suffix: "/ min (1–2 langs)",
   },
   {
-    name: "Enhance (Resemble + Studio polish)",
+    name: "AI enhancement (Sidon 48 kHz + Condenser voicing)",
     value: "3–4",
     suffix: "/ min (with De-Reverb)",
   },

@@ -58,15 +58,19 @@ NEMOTRON_SCRIPT = "/opt/nemotron/diarize.py"
 DEREVERB_PYTHON = "/opt/dereverb/bin/python"
 DEREVERB_SCRIPT = "/opt/dereverb/dereverb.py"
 DEREVERB_TIMEOUT_SECONDS = 600
-RESEMBLE_RUN_DIR = Path(
-    os.getenv(
-        "PARECUT_RESEMBLE_RUN_DIR",
-        "/opt/resemble-enhance/enhancer_stage2",
-    )
-)
+SIDON_MODEL_DIR = Path(os.getenv("PARECUT_SIDON_DIR", "/opt/sidon"))
+SIDON_SAMPLE_RATE_IN = 16000
+SIDON_SAMPLE_RATE_OUT = 48000
+SIDON_CHUNK_SECONDS = 30
+SIDON_TAIL_PAD_SAMPLES = 24000
+SIDON_FRAME_SAMPLES_OUT = 960
+CONDENSER_LOUDNESS_LUFS = -15.5
+CONDENSER_TRUE_PEAK_DB = -1.5
+CONDENSER_LRA = 9.0
 
 _MODEL = None
 _STATE = None
+_SIDON_MODELS: dict[str, tuple[Any, Any, Any]] = {}
 _WHISPER_MODEL = None
 _RAW_WHISPER_MODELS: dict[str, Any] = {}
 _ARABIC_WHISPER_MODEL = os.getenv(
@@ -518,54 +522,422 @@ def _dereverb(input_path: Path, output_path: Path) -> None:
         output_path.write_bytes(input_path.read_bytes())
 
 
-def _resemble_enhance(input_path: Path, output_path: Path, mix: float) -> None:
+def _get_sidon_models(device: str) -> tuple[Any, Any, Any]:
+    """Load and cache Sidon v0.1 TorchScript checkpoints and feature extractor."""
+    cached = _SIDON_MODELS.get(device)
+    if cached is not None:
+        return cached
+
+    import torch
+    import transformers
+
+    suffix = "cuda" if device == "cuda" else "cpu"
+    fe_path = SIDON_MODEL_DIR / f"feature_extractor_{suffix}.pt"
+    decoder_path = SIDON_MODEL_DIR / f"decoder_{suffix}.pt"
+    if not fe_path.is_file() or not decoder_path.is_file():
+        raise RuntimeError(
+            f"Sidon v0.1 weights missing in {SIDON_MODEL_DIR} ({fe_path.name}, {decoder_path.name})"
+        )
+
+    preprocessor_dir = SIDON_MODEL_DIR / "preprocessor"
+    preprocessor_source = (
+        str(preprocessor_dir) if preprocessor_dir.is_dir() else "facebook/w2v-bert-2.0"
+    )
+    logger.info("loading Sidon v0.1 on %s from %s", device, SIDON_MODEL_DIR)
+    preprocessor = transformers.SeamlessM4TFeatureExtractor.from_pretrained(
+        preprocessor_source
+    )
+    fe = torch.jit.load(str(fe_path), map_location=device).to(device)
+    decoder = torch.jit.load(str(decoder_path), map_location=device).to(device)
+    fe.eval()
+    decoder.eval()
+    _SIDON_MODELS[device] = (fe, decoder, preprocessor)
+    logger.info("Sidon v0.1 ready on %s", device)
+    return fe, decoder, preprocessor
+
+
+def _lag_align_torch(dry, wet, *, sample_rate: int = 48000, max_lag_ms: float = 60.0):
+    """Align wet to dry via smoothed energy-envelope FFT cross-correlation.
+
+    Neural vocoders reconstruct fresh phase, so raw waveform correlation can be
+    misled by polarity flips. Correlating downsampled magnitude envelopes finds
+    constant frame/decoder group delay robustly.
+    """
+    import torch
+
+    length = min(dry.numel(), wet.numel())
+    if length < 1024:
+        return wet[:length]
+
+    downsample = 4
+    analysis_samples = min(length, sample_rate * 15)
+    usable = (analysis_samples // downsample) * downsample
+    if usable < 256:
+        return wet[:length]
+
+    dry_env = dry[:usable].abs().view(-1, downsample).mean(dim=-1)
+    wet_env = wet[:usable].abs().view(-1, downsample).mean(dim=-1)
+    dry_env = dry_env - dry_env.mean()
+    wet_env = wet_env - wet_env.mean()
+    if dry_env.norm() < 1e-6 or wet_env.norm() < 1e-6:
+        return wet[:length]
+
+    n_env = dry_env.numel()
+    fft_size = 1 << (2 * n_env - 1).bit_length()
+    corr = torch.fft.irfft(
+        torch.fft.rfft(dry_env, n=fft_size)
+        * torch.fft.rfft(wet_env, n=fft_size).conj(),
+        n=fft_size,
+    )
+
+    max_lag_env = min(n_env - 1, int((max_lag_ms / 1000.0) * sample_rate / downsample))
+    if max_lag_env <= 0:
+        return wet[:length]
+
+    pos_slice = corr[: max_lag_env + 1]
+    neg_slice = corr[-max_lag_env:]
+    pos_idx = int(torch.argmax(pos_slice).item())
+    neg_idx = int(torch.argmax(neg_slice).item())
+    if float(pos_slice[pos_idx].item()) >= float(neg_slice[neg_idx].item()):
+        lag_samples = pos_idx * downsample
+    else:
+        lag_samples = (neg_idx - max_lag_env) * downsample
+
+    aligned = wet[:length]
+    if lag_samples > 0:
+        # wet leads dry -> delay wet by lag_samples
+        pad = torch.zeros(lag_samples, dtype=aligned.dtype, device=aligned.device)
+        aligned = torch.cat([pad, aligned[:-lag_samples]])
+    elif lag_samples < 0:
+        # wet lags dry -> advance wet by -lag_samples
+        shift = -lag_samples
+        pad = torch.zeros(shift, dtype=aligned.dtype, device=aligned.device)
+        aligned = torch.cat([aligned[shift:], pad])
+    return aligned
+
+
+def _phase_safe_blend_torch(dry, wet, mix: float, *, sample_rate: int = 48000):
+    """Blend neural-vocoded wet audio with dry audio without comb-filtering.
+
+    Instead of summing unaligned time-domain waveforms (which cancels out
+    frequencies wherever vocoder phase differs), this aligns envelopes and
+    interpolates STFT magnitudes using a single consistent phase source.
+    """
+    import torch
+
+    length = min(dry.numel(), wet.numel())
+    dry = dry[:length].to(torch.float32)
+    wet = wet[:length].to(torch.float32)
+    if length == 0:
+        return dry
+
+    amount = max(0.0, min(1.0, float(mix)))
+    if amount <= 0.005:
+        return dry
+    if amount >= 0.995:
+        return wet
+
+    wet_aligned = _lag_align_torch(dry, wet, sample_rate=sample_rate)
+    dry_rms = torch.sqrt(torch.mean(dry.square()))
+    wet_rms = torch.sqrt(torch.mean(wet_aligned.square()))
+    if wet_rms > 1e-6 and dry_rms > 1e-6:
+        wet_aligned = wet_aligned * (dry_rms / wet_rms)
+
+    n_fft = 2048
+    hop = 512
+    if length < n_fft:
+        return wet_aligned if amount >= 0.5 else dry
+
+    window = torch.hann_window(n_fft, dtype=dry.dtype, device=dry.device)
+    dry_stft = torch.stft(
+        dry, n_fft=n_fft, hop_length=hop, window=window, return_complex=True
+    )
+    wet_stft = torch.stft(
+        wet_aligned, n_fft=n_fft, hop_length=hop, window=window, return_complex=True
+    )
+
+    mag = amount * wet_stft.abs() + (1.0 - amount) * dry_stft.abs()
+    phase_source = wet_stft if amount >= 0.5 else dry_stft
+    blended_stft = torch.polar(mag, torch.angle(phase_source))
+    blended = torch.istft(
+        blended_stft,
+        n_fft=n_fft,
+        hop_length=hop,
+        window=window,
+        length=length,
+    )
+
+    blended_rms = torch.sqrt(torch.mean(blended.square()))
+    if blended_rms > 1e-6 and dry_rms > 1e-6:
+        blended = blended * (dry_rms / blended_rms)
+    peak = blended.abs().max()
+    if peak > 0.98:
+        blended = blended / peak * 0.98
+    return blended
+
+
+def _sidon_restore_waveform(
+    dry_48k,
+    *,
+    device: str,
+    fe: Any,
+    decoder: Any,
+    preprocessor: Any,
+):
+    """Run chunked Sidon v0.1 restoration on a 1D 48 kHz float32 waveform."""
     import torch
     import torchaudio
-    from resemble_enhance.enhancer.inference import enhance
+
+    target_n_samples = int(dry_48k.numel())
+    if target_n_samples == 0:
+        return dry_48k.clone()
+
+    peak = float(dry_48k.abs().max().item())
+    if peak < 1e-6:
+        return dry_48k.clone()
+
+    wav = (0.9 * (dry_48k / peak)).view(1, -1)
+    wav = torchaudio.functional.highpass_biquad(wav, SIDON_SAMPLE_RATE_OUT, 50.0)
+    wav_16k = torchaudio.functional.resample(
+        wav, SIDON_SAMPLE_RATE_OUT, SIDON_SAMPLE_RATE_IN
+    )
+    wav_16k = torch.nn.functional.pad(wav_16k, (0, SIDON_TAIL_PAD_SAMPLES)).view(-1)
+
+    chunk_size = SIDON_SAMPLE_RATE_IN * SIDON_CHUNK_SECONDS
+    chunks = list(wav_16k.split(chunk_size))
+    if len(chunks) > 1 and chunks[-1].numel() < 1600:
+        chunks[-2] = torch.cat([chunks[-2], chunks[-1]], dim=0)
+        chunks.pop()
+
+    restoreds: list[Any] = []
+    feature_cache = None
+    with torch.inference_mode():
+        for chunk in chunks:
+            padded = torch.nn.functional.pad(chunk, (160, 160))
+            inputs = preprocessor(
+                padded.cpu().numpy(),
+                sampling_rate=SIDON_SAMPLE_RATE_IN,
+                return_tensors="pt",
+            )
+            features = fe(inputs["input_features"].to(device))["last_hidden_state"]
+            if feature_cache is not None:
+                features = torch.cat([feature_cache, features], dim=1)
+            decoded = decoder(features.transpose(1, 2)).view(-1).cpu().to(torch.float32)
+            if decoded.numel() > SIDON_FRAME_SAMPLES_OUT:
+                restoreds.append(decoded[:-SIDON_FRAME_SAMPLES_OUT])
+            else:
+                restoreds.append(decoded)
+            feature_cache = features[:, -1:]
+
+    if not restoreds:
+        return dry_48k.clone()
+
+    restored = torch.cat(restoreds, dim=0)
+    if restored.numel() >= target_n_samples:
+        return restored[:target_n_samples]
+    pad = torch.zeros(
+        target_n_samples - restored.numel(), dtype=restored.dtype
+    )
+    return torch.cat([restored, pad], dim=0)
+
+
+def _condenser_eq_and_dynamics_chain(strength: float) -> str:
+    """Large-diaphragm condenser mic voicing (warm bass, clean mids, studio air)."""
+    s = max(0.0, min(1.0, float(strength)))
+    body_db = 3.5 * s
+    mud_db = -2.2 * s
+    presence_db = 1.8 * s
+    air_db = 2.0 * s
+    deess = 0.28 * s
+    comp_ratio = 1.0 + 1.8 * s
+    filters = [
+        "highpass=f=65:poles=2",
+        f"equalizer=f=110:t=q:w=0.85:g={body_db:.2f}",
+        f"equalizer=f=300:t=q:w=1.2:g={mud_db:.2f}",
+        f"equalizer=f=3200:t=q:w=1.0:g={presence_db:.2f}",
+        f"treble=g={air_db:.2f}:f=9500:t=q:w=0.7",
+    ]
+    if deess > 0.01:
+        filters.append(f"deesser=i={deess:.3f}:m=0.5:f=0.5")
+    filters.extend(
+        [
+            "acompressor=threshold={:.5f}:ratio={:.2f}:attack=12.00:release=140.00:makeup=1:knee=3.0:detection=rms".format(
+                _db_to_linear(-19.0),
+                comp_ratio,
+            ),
+            f"alimiter=limit={_db_to_linear(-1.0):.5f}:attack=5:release=50:level=false",
+        ]
+    )
+    return ",".join(filters)
+
+
+def _parse_loudnorm_stats(stderr: str) -> dict[str, str] | None:
+    start = stderr.rfind("{")
+    end = stderr.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        payload = json.loads(stderr[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    required = (
+        "input_i",
+        "input_tp",
+        "input_lra",
+        "input_thresh",
+        "target_offset",
+    )
+    if not all(key in payload for key in required):
+        return None
+    if str(payload["input_i"]).lower() in {"-inf", "inf", "nan"}:
+        return None
+    return {key: str(payload[key]) for key in required}
+
+
+def _condenser_voice(
+    input_path: Path,
+    output_path: Path,
+    strength: float,
+) -> None:
+    """Apply condenser-mic acoustic sculpting + two-pass linear EBU R128 loudness."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    base_chain = _condenser_eq_and_dynamics_chain(strength)
+    loudnorm_target = (
+        f"loudnorm=I={CONDENSER_LOUDNESS_LUFS:.1f}"
+        f":TP={CONDENSER_TRUE_PEAK_DB:.1f}"
+        f":LRA={CONDENSER_LRA:.1f}"
+    )
+
+    stats: dict[str, str] | None = None
+    try:
+        measure = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "info",
+                "-i",
+                str(input_path),
+                "-af",
+                f"{base_chain},{loudnorm_target}:print_format=json",
+                "-f",
+                "null",
+                "-",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=FFMPEG_TIMEOUT_SECONDS,
+        )
+        stats = _parse_loudnorm_stats(measure.stderr or "")
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        logger.warning("condenser loudnorm measure pass failed; using single-pass: %s", exc)
+
+    if stats is not None:
+        loudnorm_pass2 = (
+            f"{loudnorm_target}"
+            f":measured_I={stats['input_i']}"
+            f":measured_TP={stats['input_tp']}"
+            f":measured_LRA={stats['input_lra']}"
+            f":measured_thresh={stats['input_thresh']}"
+            f":offset={stats['target_offset']}"
+            ":linear=true"
+        )
+    else:
+        loudnorm_pass2 = loudnorm_target
+
+    try:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(input_path),
+                "-af",
+                f"{base_chain},{loudnorm_pass2}",
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                str(output_path),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=FFMPEG_TIMEOUT_SECONDS,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        stderr = getattr(exc, "stderr", None)
+        detail = (
+            (stderr or b"").decode("utf-8", "replace")
+            if isinstance(stderr, bytes)
+            else str(stderr or exc)
+        )
+        raise RuntimeError(f"condenser voicing failed: {detail[-1000:]}") from exc
+
+
+def _sidon_enhance(
+    input_path: Path,
+    output_path: Path,
+    mix: float,
+    *,
+    apply_condenser: bool = True,
+) -> None:
+    """Restore speech to 48 kHz with Sidon v0.1 + phase-safe blend + condenser voicing."""
+    import torch
+    import torchaudio
 
     device = _device_for("enhance")
     dry, dry_rate = torchaudio.load(str(input_path))
     dry = dry.mean(dim=0).to(torch.float32)
-    if dry_rate != 48000:
-        dry = torchaudio.functional.resample(dry, dry_rate, 48000)
+    if dry_rate != SIDON_SAMPLE_RATE_OUT:
+        dry = torchaudio.functional.resample(dry, dry_rate, SIDON_SAMPLE_RATE_OUT)
 
-    wet, wet_rate = enhance(
-        dwav=dry,
-        sr=48000,
-        device=device,
-        nfe=24,
-        solver="midpoint",
-        lambd=0.5,
-        tau=0.5,
-        run_dir=RESEMBLE_RUN_DIR,
-    )
-    wet = wet.cpu().to(torch.float32)
-    if wet_rate != 48000:
-        wet = torchaudio.functional.resample(wet, wet_rate, 48000)
+    amount = max(0.0, min(1.0, float(mix)))
+    if amount <= 0.005:
+        blended = dry
+    else:
+        fe, decoder, preprocessor = _get_sidon_models(device)
+        wet = _sidon_restore_waveform(
+            dry,
+            device=device,
+            fe=fe,
+            decoder=decoder,
+            preprocessor=preprocessor,
+        )
+        blended = _phase_safe_blend_torch(
+            dry, wet, amount, sample_rate=SIDON_SAMPLE_RATE_OUT
+        )
 
-    length = min(wet.numel(), dry.numel())
-    wet = wet[:length]
-    dry = dry[:length]
-    amount = max(0.0, min(1.0, mix))
-    blended = wet * amount + dry * (1.0 - amount)
-
-    if length > 0:
-        dry_rms = torch.sqrt(torch.mean(dry.square()))
-        wet_rms = torch.sqrt(torch.mean(blended.square()))
-        if wet_rms > 1e-6:
-            blended = blended * (dry_rms / wet_rms)
-
+    if blended.numel() > 0:
         peak = blended.abs().max()
-        if peak > 0.99:
-            blended = blended / peak * 0.99
+        if peak > 0.98:
+            blended = blended / peak * 0.98
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    torchaudio.save(
-        str(output_path),
-        blended.unsqueeze(0),
-        48000,
-        bits_per_sample=16,
-    )
+    if apply_condenser and amount > 0.05:
+        raw_out = output_path.with_name(f"{output_path.stem}_sidon_raw.wav")
+        try:
+            torchaudio.save(
+                str(raw_out),
+                blended.unsqueeze(0),
+                SIDON_SAMPLE_RATE_OUT,
+                bits_per_sample=16,
+            )
+            _condenser_voice(raw_out, output_path, amount)
+        finally:
+            raw_out.unlink(missing_ok=True)
+    else:
+        torchaudio.save(
+            str(output_path),
+            blended.unsqueeze(0),
+            SIDON_SAMPLE_RATE_OUT,
+            bits_per_sample=16,
+        )
     _release_cuda_cache()
 
 
@@ -1997,8 +2369,8 @@ def _artifact_label(
         return "Denoised Audio (DeepFilterNet3)"
     if kind == "enhanced_audio":
         if studio:
-            return "AI Enhanced Audio + Studio (Resemble Enhance)"
-        return "AI Enhanced Audio (Resemble Enhance)"
+            return "AI Enhanced Audio + Studio (Sidon 48 kHz)"
+        return "AI Enhanced Audio (Sidon 48 kHz)"
     if kind == "stem_music":
         return "Music Stem (Demucs)"
     if kind == "stem_dialogue":
@@ -2104,10 +2476,11 @@ def _run_handler(
             _progress(job, "enhance", 35)
             enhanced_path = workdir / "enhanced.wav"
             if enhancer is None:
-                _resemble_enhance(
+                _sidon_enhance(
                     enhance_input,
                     enhanced_path,
                     config.enhance_mix,
+                    apply_condenser=not config.studio_chain.enabled,
                 )
             else:
                 enhancer(enhance_input, enhanced_path, config.enhance_mix)
