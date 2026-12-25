@@ -289,7 +289,6 @@ export async function renderStudioWav(
 export interface MixTrackInput {
   src: string;
   params: RealtimeStudioParams;
-  volumeDb?: number;
 }
 
 async function fetchAndDecodeAudio(
@@ -330,7 +329,6 @@ export async function renderMixWav(tracks: MixTrackInput[]): Promise<Blob> {
   const decodedTracks = await Promise.all(
     tracks.map(async (track) => ({
       params: track.params,
-      volumeDb: clamp(track.volumeDb ?? 0, -24, 12, 0),
       buffer: await fetchAndDecodeAudio(track.src, OfflineCtor),
     })),
   );
@@ -353,7 +351,6 @@ export async function renderMixWav(tracks: MixTrackInput[]): Promise<Blob> {
 
   const offlineCtx = new OfflineCtor(numChannels, totalFrames, sampleRate);
   const sources: AudioBufferSourceNode[] = [];
-  const faders: GainNode[] = [];
   const chains: StudioDspChain[] = [];
   let masterLimiter: DynamicsCompressorNode | null = null;
   let destination: AudioNode = offlineCtx.destination;
@@ -371,19 +368,11 @@ export async function renderMixWav(tracks: MixTrackInput[]): Promise<Blob> {
   }
 
   try {
-    for (const { buffer, params, volumeDb } of nonEmpty) {
+    for (const { buffer, params } of nonEmpty) {
       const source = offlineCtx.createBufferSource();
       source.buffer = buffer;
       const chain = createStudioDspChain(offlineCtx, params);
-      if (Math.abs(volumeDb) >= 0.01) {
-        const fader = offlineCtx.createGain();
-        fader.gain.value = dbToGain(volumeDb);
-        source.connect(fader);
-        fader.connect(chain.input);
-        faders.push(fader);
-      } else {
-        source.connect(chain.input);
-      }
+      source.connect(chain.input);
       chain.output.connect(destination);
       source.start(0);
       sources.push(source);
@@ -393,7 +382,6 @@ export async function renderMixWav(tracks: MixTrackInput[]): Promise<Blob> {
     return encodeWav(rendered);
   } finally {
     for (const chain of chains) chain.disconnect();
-    for (const fader of faders) safeDisconnect(fader);
     for (const source of sources) safeDisconnect(source);
     if (masterLimiter) safeDisconnect(masterLimiter);
   }

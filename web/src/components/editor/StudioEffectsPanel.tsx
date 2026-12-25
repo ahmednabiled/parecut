@@ -141,7 +141,11 @@ function StudioEffectsPanel({
     key: K,
     value: RealtimeStudioParams[K],
   ) {
-    onChange({ ...params, [key]: value });
+    if (key === "enabled") {
+      onChange({ ...params, enabled: value as boolean });
+    } else {
+      onChange({ ...params, enabled: true, [key]: value });
+    }
   }
 
   function triggerDownload(blob: Blob, filename: string) {

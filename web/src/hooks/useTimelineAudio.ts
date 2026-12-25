@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   createStudioDspChain,
-  dbToGain,
   type RealtimeStudioParams,
   type StudioDspChain,
 } from "../lib/studioDsp";
@@ -33,19 +32,11 @@ const BYPASSED_STUDIO_PARAMS: RealtimeStudioParams = {
   limiter_db: 0,
 };
 
-function linearTrackGain(isMuted: boolean, volumeDb?: number): number {
-  if (isMuted) return 0;
-  if (typeof volumeDb !== "number" || !Number.isFinite(volumeDb)) return 1;
-  const clamped = Math.min(12, Math.max(-24, volumeDb));
-  return dbToGain(clamped);
-}
-
 export function useTimelineAudio(
   tracks: TimelineTrack[],
   muted: Record<string, boolean>,
   duration: number,
   studioParamsByTrack?: Record<string, RealtimeStudioParams>,
-  trackVolumesDb?: Record<string, number>,
 ) {
   const elements = useRef(new Map<string, HTMLAudioElement>());
   const refCallbacks = useRef(
@@ -58,9 +49,6 @@ export function useTimelineAudio(
   const studioParamsByTrackRef = useRef<
     Record<string, RealtimeStudioParams> | undefined
   >(studioParamsByTrack);
-  const trackVolumesDbRef = useRef<Record<string, number> | undefined>(
-    trackVolumesDb,
-  );
   const analyserRef = useRef<AnalyserNode | null>(null);
   const analyserDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -297,12 +285,7 @@ export function useTimelineAudio(
         }
       }
       const gain = gainsRef.current.get(id);
-      if (gain) {
-        gain.gain.value = linearTrackGain(
-          Boolean(mutedRef.current[id]),
-          trackVolumesDbRef.current?.[id],
-        );
-      }
+      if (gain) gain.gain.value = mutedRef.current[id] ? 0 : 1;
       // oxlint-disable-next-line react/immutability
       element.muted = false;
       element.volume = 1;
@@ -473,18 +456,9 @@ export function useTimelineAudio(
 
   useEffect(() => {
     mutedRef.current = muted;
-    const context = contextRef.current;
     for (const [id, gain] of gainsRef.current) {
-      const targetGain = linearTrackGain(
-        Boolean(muted[id]),
-        trackVolumesDbRef.current?.[id],
-      );
-      if (context && typeof gain.gain.setTargetAtTime === "function") {
-        gain.gain.setTargetAtTime(targetGain, context.currentTime, 0.015);
-      } else {
-        // oxlint-disable-next-line react/immutability
-        gain.gain.value = targetGain;
-      }
+      // oxlint-disable-next-line react/immutability
+      gain.gain.value = muted[id] ? 0 : 1;
     }
     if (!contextRef.current) {
       for (const [id, element] of elements.current) {
@@ -515,23 +489,6 @@ export function useTimelineAudio(
       }
     }
   }, [muted, pickMaster]);
-
-  useEffect(() => {
-    trackVolumesDbRef.current = trackVolumesDb;
-    const context = contextRef.current;
-    for (const [id, gain] of gainsRef.current) {
-      const targetGain = linearTrackGain(
-        Boolean(mutedRef.current[id]),
-        trackVolumesDb?.[id],
-      );
-      if (context && typeof gain.gain.setTargetAtTime === "function") {
-        gain.gain.setTargetAtTime(targetGain, context.currentTime, 0.015);
-      } else {
-        // oxlint-disable-next-line react/immutability
-        gain.gain.value = targetGain;
-      }
-    }
-  }, [trackVolumesDb]);
 
   useEffect(() => {
     studioParamsByTrackRef.current = studioParamsByTrack;

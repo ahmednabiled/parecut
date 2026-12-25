@@ -185,7 +185,7 @@ describe("Timeline NLE zoom & horizontal scroll", () => {
   });
 });
 
-describe("Timeline per-track volume and stem merging", () => {
+describe("Timeline NLE multi-select and stem merging", () => {
   const DENOISED_TRACK: EditorTrack = {
     id: "art-clean",
     label: "Denoised Audio (DeepFilterNet3)",
@@ -203,61 +203,143 @@ describe("Timeline per-track volume and stem merging", () => {
     group: "AI enhancement",
   };
 
-  it("lets users adjust per-track volume, select 2 stems, audition, and merge", async () => {
-    const onChangeTrackVolume = vi.fn();
+  function mockRect(
+    el: Element,
+    top: number,
+    height: number,
+    left = 0,
+    width = 800,
+  ) {
+    vi.spyOn(el, "getBoundingClientRect").mockReturnValue({
+      x: left,
+      y: top,
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+      toJSON: () => ({}),
+    });
+  }
+
+  it("omits duplicate inline track volume sliders and supports rectangular marquee select + merge", async () => {
     const onAuditionMergeTracks = vi.fn();
     const onMergeTracks = vi.fn(async () => undefined);
 
-    renderTimeline({
+    const { container } = renderTimeline({
       tracks: [SAMPLE_TRACK, DENOISED_TRACK, ENHANCED_TRACK],
-      muted: {
-        original: true,
-        "art-clean": false,
-        "art-enhance": false,
-      },
-      autoSolo: false,
-      selectedTrackId: "art-enhance",
-      trackVolumesDb: { "art-clean": -3, "art-enhance": 0 },
-      onChangeTrackVolume,
+      selectedTrackId: "original",
       onAuditionMergeTracks,
       onMergeTracks,
     });
     const user = userEvent.setup();
 
-    // Per-track volume slider updates volume without scrubbing, and reset returns to 0 dB.
-    const cleanVolSlider = screen.getByRole("slider", {
-      name: /^volume for denoised audio/i,
-    });
-    fireEvent.change(cleanVolSlider, { target: { value: "-6" } });
-    expect(onChangeTrackVolume).toHaveBeenCalledWith("art-clean", -6);
-    await user.click(
-      screen.getByRole("button", { name: /^reset volume for denoised audio/i }),
-    );
-    expect(onChangeTrackVolume).toHaveBeenCalledWith("art-clean", 0);
+    // No inline per-track volume sliders exist on the timeline (volume lives in Inspector Studio effects).
+    expect(screen.queryByRole("slider", { name: /volume for/i })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Merge stems" })).toBeNull();
 
-    // Since 2 tracks are already unmuted, button offers "Merge open (2)".
-    const mergeTrigger = screen.getByRole("button", {
-      name: /merge open \(2\)/i,
-    });
-    await user.click(mergeTrigger);
+    const lane = screen
+      .getByText("Original audio")
+      .closest("[class*='overflow-y-auto']") as HTMLElement;
+    const origRow = container.querySelector('[data-track-row="original"]')!;
+    const cleanRow = container.querySelector('[data-track-row="art-clean"]')!;
+    const enhanceRow = container.querySelector(
+      '[data-track-row="art-enhance"]',
+    )!;
 
+    mockRect(lane, 0, 260, 0, 800);
+    mockRect(origRow, 20, 48, 0, 800);
+    mockRect(cleanRow, 80, 48, 0, 800);
+    mockRect(enhanceRow, 140, 48, 0, 800);
+
+    // Drag a rectangular marquee box across Denoised + AI Enhanced (skipping Original).
+    fireEvent.pointerDown(lane, {
+      button: 0,
+      clientX: 120,
+      clientY: 90,
+      pointerId: 1,
+    });
+    fireEvent.pointerMove(lane, {
+      button: 0,
+      clientX: 460,
+      clientY: 165,
+      pointerId: 1,
+    });
+
+    expect(screen.getByTestId("marquee-box")).toBeInTheDocument();
+
+    fireEvent.pointerUp(lane, {
+      button: 0,
+      clientX: 460,
+      clientY: 165,
+      pointerId: 1,
+    });
+
+    expect(screen.queryByTestId("marquee-box")).toBeNull();
+    expect(
+      screen.getByRole("region", { name: "Merge stems" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("2 stems selected")).toBeInTheDocument();
+
+    // Original track should NOT remain highlighted while only Denoised + AI Enhanced are selected.
+    expect(
+      screen.getByRole("button", { name: /use original audio/i }),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(
+      screen.getByRole("button", { name: /use denoised audio/i }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByRole("button", { name: /use ai enhanced audio/i }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(screen.getByRole("button", { name: "Audition mix" }));
     expect(onAuditionMergeTracks).toHaveBeenCalledWith([
       "art-clean",
       "art-enhance",
     ]);
-    expect(
-      screen.getByRole("region", { name: "Merge stems" }),
-    ).toBeInTheDocument();
 
     const nameInput = screen.getByLabelText("Merged track name");
     await user.type(nameInput, "Custom Vocal Blend");
 
-    await user.click(
-      screen.getByRole("button", { name: "Merge & add track" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Merge stems" }));
     expect(onMergeTracks).toHaveBeenCalledWith(
       ["art-clean", "art-enhance"],
       "Custom Vocal Blend",
     );
+  });
+
+  it("supports Ctrl+Click, Shift+Click range select, and Escape to clear", async () => {
+    const onMergeTracks = vi.fn(async () => undefined);
+
+    const { container } = renderTimeline({
+      tracks: [SAMPLE_TRACK, DENOISED_TRACK, ENHANCED_TRACK],
+      selectedTrackId: "original",
+      onMergeTracks,
+    });
+
+    // Ctrl+Click directly on the AI Enhanced track row adds it alongside Original.
+    const enhanceRow = container.querySelector(
+      '[data-track-row="art-enhance"]',
+    ) as HTMLElement;
+    fireEvent.pointerDown(enhanceRow, {
+      button: 0,
+      ctrlKey: true,
+      clientX: 300,
+      clientY: 150,
+      pointerId: 2,
+    });
+    expect(screen.getByText("2 stems selected")).toBeInTheDocument();
+
+    // Escape clears multi-selection.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "Merge stems" })).toBeNull();
+
+    // Shift+Click on AI Enhanced range-selects all 3 tracks from Original to AI Enhanced.
+    fireEvent.click(
+      screen.getByRole("button", { name: /use ai enhanced audio/i }),
+      { shiftKey: true },
+    );
+    expect(screen.getByText("3 stems selected")).toBeInTheDocument();
   });
 });
