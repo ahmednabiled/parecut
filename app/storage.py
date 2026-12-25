@@ -60,6 +60,8 @@ class ObjectStorage(Protocol):
 
     async def size(self, key: str) -> int: ...
 
+    async def stat_size(self, key: str) -> int | None: ...
+
     async def metadata(self, key: str) -> AudioMetadata | None: ...
 
     def signed_upload_url(self, key: str, ttl_seconds: int) -> str: ...
@@ -248,6 +250,14 @@ class LocalObjectStorage:
     async def size(self, key: str) -> int:
         return self._path(key).stat().st_size
 
+    async def stat_size(self, key: str) -> int | None:
+        path = self._path(key)
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            return None
+        return st.st_size if path.is_file() else None
+
     async def metadata(self, key: str) -> AudioMetadata | None:
         path = self._path(key)
         if not path.is_file():
@@ -311,7 +321,11 @@ class R2ObjectStorage:
             aws_access_key_id=access_key_id,
             aws_secret_access_key=secret_access_key,
             region_name=region,
-            config=Config(signature_version="s3v4"),
+            config=Config(
+                signature_version="s3v4",
+                max_pool_connections=50,
+                tcp_keepalive=True,
+            ),
         )
 
     async def put(self, key: str, data: bytes, content_type: str) -> None:
@@ -442,6 +456,18 @@ class R2ObjectStorage:
             self._client.head_object, Bucket=self.bucket, Key=key
         )
         return int(response["ContentLength"])
+
+    async def stat_size(self, key: str) -> int | None:
+        try:
+            response = await asyncio.to_thread(
+                self._client.head_object, Bucket=self.bucket, Key=key
+            )
+            return int(response["ContentLength"])
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in {"404", "NoSuchKey", "NotFound"}:
+                return None
+            raise
 
     async def metadata(self, key: str) -> AudioMetadata | None:
         url = self.signed_download_url(key, Path(key).name, 300)

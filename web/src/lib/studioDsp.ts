@@ -215,6 +215,9 @@ function writeAscii(view: DataView, offset: number, text: string): void {
   }
 }
 
+const IS_LITTLE_ENDIAN =
+  new Uint16Array(new Uint8Array([1, 0]).buffer)[0] === 1;
+
 export function encodeWav(buffer: AudioBuffer): Blob {
   const numChannels = Math.max(1, buffer.numberOfChannels);
   const sampleRate = Math.max(1, Math.round(buffer.sampleRate));
@@ -244,6 +247,41 @@ export function encodeWav(buffer: AudioBuffer): Blob {
   const channels: Float32Array[] = [];
   for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
     channels.push(buffer.getChannelData(channel));
+  }
+
+  // Fast Int16Array path on little-endian hosts avoids per-sample DataView overhead.
+  if (IS_LITTLE_ENDIAN && channels.length === numChannels) {
+    const pcmOut = new Int16Array(arrayBuffer, 44, numFrames * numChannels);
+    let outIdx = 0;
+    if (numChannels === 1) {
+      const ch0 = channels[0];
+      for (let frame = 0; frame < numFrames; frame += 1) {
+        const raw = ch0[frame];
+        const sample = raw === raw ? (raw < -1 ? -1 : raw > 1 ? 1 : raw) : 0;
+        pcmOut[frame] = sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff);
+      }
+    } else if (numChannels === 2) {
+      const ch0 = channels[0];
+      const ch1 = channels[1];
+      for (let frame = 0; frame < numFrames; frame += 1) {
+        const r0 = ch0[frame];
+        const s0 = r0 === r0 ? (r0 < -1 ? -1 : r0 > 1 ? 1 : r0) : 0;
+        pcmOut[outIdx++] = s0 < 0 ? Math.round(s0 * 0x8000) : Math.round(s0 * 0x7fff);
+        const r1 = ch1[frame];
+        const s1 = r1 === r1 ? (r1 < -1 ? -1 : r1 > 1 ? 1 : r1) : 0;
+        pcmOut[outIdx++] = s1 < 0 ? Math.round(s1 * 0x8000) : Math.round(s1 * 0x7fff);
+      }
+    } else {
+      for (let frame = 0; frame < numFrames; frame += 1) {
+        for (let channel = 0; channel < numChannels; channel += 1) {
+          const raw = channels[channel][frame] ?? 0;
+          const sample = raw === raw ? (raw < -1 ? -1 : raw > 1 ? 1 : raw) : 0;
+          pcmOut[outIdx++] =
+            sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff);
+        }
+      }
+    }
+    return new Blob([arrayBuffer], { type: "audio/wav" });
   }
 
   let offset = 44;
@@ -293,27 +331,14 @@ export interface MixTrackInput {
 
 async function fetchAndDecodeAudio(
   audioUrl: string,
-  OfflineCtor: OfflineAudioContextCtor,
+  decodeCtx: BaseAudioContext,
 ): Promise<AudioBuffer> {
   const response = await fetch(audioUrl, { credentials: "same-origin" });
   if (!response.ok) {
     throw new Error(`Failed to fetch audio (${response.status})`);
   }
   const encodedBytes = await response.arrayBuffer();
-
-  const AudioCtor = getAudioContextCtor();
-  if (AudioCtor) {
-    const decodeCtx = new AudioCtor();
-    try {
-      return await decodeCtx.decodeAudioData(encodedBytes.slice(0));
-    } finally {
-      if (decodeCtx.state !== "closed") {
-        await decodeCtx.close().catch(() => undefined);
-      }
-    }
-  }
-  const decodeCtx = new OfflineCtor(1, 1, 44100);
-  return decodeCtx.decodeAudioData(encodedBytes.slice(0));
+  return decodeCtx.decodeAudioData(encodedBytes);
 }
 
 export async function renderMixWav(tracks: MixTrackInput[]): Promise<Blob> {
@@ -326,12 +351,21 @@ export async function renderMixWav(tracks: MixTrackInput[]): Promise<Blob> {
     throw new Error("Web Audio OfflineAudioContext is not supported in this browser.");
   }
 
-  const decodedTracks = await Promise.all(
-    tracks.map(async (track) => ({
-      params: track.params,
-      buffer: await fetchAndDecodeAudio(track.src, OfflineCtor),
-    })),
-  );
+  const AudioCtor = getAudioContextCtor();
+  const decodeCtx = AudioCtor ? new AudioCtor() : new OfflineCtor(1, 1, 44100);
+  let decodedTracks: Array<{ params: RealtimeStudioParams; buffer: AudioBuffer }>;
+  try {
+    decodedTracks = await Promise.all(
+      tracks.map(async (track) => ({
+        params: track.params,
+        buffer: await fetchAndDecodeAudio(track.src, decodeCtx),
+      })),
+    );
+  } finally {
+    if ("close" in decodeCtx && decodeCtx.state !== "closed") {
+      await decodeCtx.close().catch(() => undefined);
+    }
+  }
 
   const nonEmpty = decodedTracks.filter(
     ({ buffer }) => buffer.length > 0 && buffer.numberOfChannels > 0,

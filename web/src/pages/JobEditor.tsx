@@ -970,7 +970,7 @@ export default function JobEditor() {
     void queryClient.invalidateQueries({ queryKey: ["transcript"] });
   }, [queryClient, id]);
 
-  function downloadCaptions() {
+  const downloadCaptions = useCallback(() => {
     if (!project || editedCues.length === 0) return;
     const srt = cuesToSrt(editedCues);
     const blob = new Blob([srt], {
@@ -992,7 +992,20 @@ export default function JobEditor() {
       : `${base || "captions"}.srt`;
     anchor.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
+  }, [editedCues, project, selectedTrack]);
+
+  const processing = useMemo(
+    () =>
+      effects
+        .filter((run) => RUNNING_STATUSES.has(run.status))
+        .map((run) => ({
+          id: run.id,
+          effect: run.effect ?? "transcribe",
+          label: run.effect ? effectLabel(run.effect) : "effect",
+          percent: runProgress(run),
+        })),
+    [effects],
+  );
 
   if (!id) {
     return (
@@ -1047,15 +1060,6 @@ export default function JobEditor() {
       </div>
     );
   }
-
-  const processing = effects
-    .filter((run) => RUNNING_STATUSES.has(run.status))
-    .map((run) => ({
-      id: run.id,
-      effect: run.effect ?? "transcribe",
-      label: run.effect ? effectLabel(run.effect) : "effect",
-      percent: runProgress(run),
-    }));
 
   const hasActiveRun =
     RUNNING_STATUSES.has(project.status) || processing.length > 0;
@@ -1254,7 +1258,7 @@ export default function JobEditor() {
             onSeek={audio.seek}
             isPlaying={audio.isPlaying}
             onTogglePlay={audio.toggle}
-            levels={audio.levels}
+            subscribeLevels={audio.subscribeLevels}
             processing={processing}
             studioParamsByTrack={studioParamsByTrack}
             onMergeTracks={handleMergeTracks}

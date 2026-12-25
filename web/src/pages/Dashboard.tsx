@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiFetch } from "../api/client";
 import type { Job, JobStatus, ProfileResponse } from "../api/types";
@@ -8,10 +8,18 @@ import Icon from "../components/Icon";
 import StatusPill from "../components/StatusPill";
 import { formatCredits } from "../lib/credits";
 import { formatDuration } from "../lib/format";
+import { prefetchJobEditor, prefetchNewJob } from "../lib/routePreload";
 
 type StatusFilter = "all" | JobStatus;
 
 const EMPTY_JOBS: Job[] = [];
+
+const DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
 
 const STATUS_LABELS: Record<StatusFilter, string> = {
   all: "All",
@@ -22,12 +30,7 @@ const STATUS_LABELS: Record<StatusFilter, string> = {
 };
 
 function formatDate(value: string): string {
-  return new Date(value).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return DATE_FORMATTER.format(new Date(value));
 }
 
 export default function Dashboard() {
@@ -99,6 +102,20 @@ export default function Dashboard() {
     ["all", "completed", "running", "queued", "failed"] as const
   ).filter((status) => status === "all" || statusCounts[status] > 0);
 
+  const prefetchProject = useCallback(
+    (job: Job) => {
+      if (import.meta.env.MODE === "test") return;
+      prefetchJobEditor();
+      queryClient.setQueryData(["job", job.id], (existing) => existing ?? job);
+      void queryClient.prefetchQuery({
+        queryKey: ["job-effects", job.id],
+        queryFn: () => apiFetch<Job[]>(`/api/jobs/${job.id}/effects`),
+        staleTime: 15_000,
+      });
+    },
+    [queryClient],
+  );
+
   return (
     <div>
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -112,6 +129,8 @@ export default function Dashboard() {
         </div>
         <Link
           to="/new"
+          onMouseEnter={prefetchNewJob}
+          onFocus={prefetchNewJob}
           className="inline-flex h-10 items-center gap-2 rounded-[20px] bg-primary px-5 text-sm font-semibold text-on-primary transition-colors duration-150 ease-standard hover:bg-[#dcdcdc] active:bg-[#c9c9c9]"
         >
           <Icon name="add" size={16} />
@@ -320,6 +339,8 @@ export default function Dashboard() {
                   >
                     <Link
                       to={`/jobs/${job.id}`}
+                      onMouseEnter={() => prefetchProject(job)}
+                      onFocus={() => prefetchProject(job)}
                       className="grid min-w-0 flex-1 grid-cols-[2rem_1fr_auto] items-center gap-4 px-4 py-4"
                     >
                       <span className="font-mono text-[12px] text-on-surface-variant">

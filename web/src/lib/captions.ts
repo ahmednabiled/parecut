@@ -188,6 +188,25 @@ export function cueAt(cues: CaptionCue[], time: number): CaptionCue | null {
   return null;
 }
 
+/** O(log N) binary search for the active caption cue at `time`. */
+export function cueForTime(cues: CaptionCue[], time: number): CaptionCue | null {
+  const count = cues.length;
+  if (count === 0) return null;
+  if (time < cues[0].start) return cues[0];
+
+  let lo = 0;
+  let hi = count - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (cues[mid].start <= time) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return cues[lo] ?? cues[0] ?? null;
+}
+
 export function captionCueKey(cue: CaptionCue): string {
   return `${cue.speaker}|${cue.start.toFixed(2)}|${cue.end.toFixed(2)}`;
 }

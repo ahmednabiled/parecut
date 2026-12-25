@@ -1,16 +1,18 @@
 import hashlib
+from datetime import timedelta
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.clerk_auth import authenticate_clerk_request
+from app.clerk_auth import authenticate_clerk_request, authenticate_clerk_user_id
 from app.config import Settings
 from app.db import get_session
 from app.models import User, UserApiKey, utcnow
 from app.security import decode_session_token
 
 API_KEY_PREFIX = "parecut_sk_"
+_API_KEY_TOUCH_INTERVAL = timedelta(seconds=60)
 
 
 def hash_api_key(raw_key: str) -> str:
@@ -50,9 +52,14 @@ async def authenticate_api_key_request(
     user = await session.get(User, record.user_id)
     if user is None or not user.is_active:
         return None
-    record.last_used_at = utcnow()
-    session.add(record)
-    await session.commit()
+    now = utcnow()
+    last_used = record.last_used_at
+    if last_used is not None and last_used.tzinfo is None:
+        last_used = last_used.replace(tzinfo=now.tzinfo)
+    if last_used is None or (now - last_used) >= _API_KEY_TOUCH_INTERVAL:
+        record.last_used_at = now
+        session.add(record)
+        await session.commit()
     return user
 
 
@@ -100,10 +107,9 @@ async def get_current_user_id(
                 return api_user.id
 
     if settings.is_clerk_enabled():
-        async with request.app.state.sessionmaker() as session:
-            clerk_user = await authenticate_clerk_request(request, session, settings)
-            if clerk_user is not None:
-                return clerk_user.id
+        clerk_user_id = await authenticate_clerk_user_id(request, settings)
+        if clerk_user_id is not None:
+            return clerk_user_id
 
     token = request.cookies.get(settings.session_cookie)
     user_id = decode_session_token(token, settings) if token else None

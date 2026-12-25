@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -17,6 +18,9 @@ from app.services.credits import add_ledger_entry
 logger = logging.getLogger(__name__)
 
 _JWKS_CLIENTS: dict[str, jwt.PyJWKClient] = {}
+_CLERK_USER_ID_CACHE: dict[tuple[str, str], tuple[str, float]] = {}
+_CLERK_USER_ID_CACHE_TTL_SECONDS = 60.0
+_CLERK_USER_ID_CACHE_LIMIT = 512
 
 
 @dataclass(frozen=True)
@@ -30,9 +34,30 @@ class ClerkClaims:
 def _jwks_client(jwks_url: str) -> jwt.PyJWKClient:
     client = _JWKS_CLIENTS.get(jwks_url)
     if client is None:
-        client = jwt.PyJWKClient(jwks_url, cache_jwk_set=True, lifespan=300)
+        client = jwt.PyJWKClient(jwks_url, cache_jwk_set=True, lifespan=3600)
         _JWKS_CLIENTS[jwks_url] = client
     return client
+
+
+def _cache_clerk_user_id(issuer: str, sub: str, user_id: str) -> None:
+    key = (issuer, sub)
+    _CLERK_USER_ID_CACHE[key] = (
+        user_id,
+        time.monotonic() + _CLERK_USER_ID_CACHE_TTL_SECONDS,
+    )
+    while len(_CLERK_USER_ID_CACHE) > _CLERK_USER_ID_CACHE_LIMIT:
+        _CLERK_USER_ID_CACHE.pop(next(iter(_CLERK_USER_ID_CACHE)))
+
+
+def _lookup_cached_clerk_user_id(issuer: str, sub: str) -> str | None:
+    entry = _CLERK_USER_ID_CACHE.get((issuer, sub))
+    if entry is None:
+        return None
+    user_id, expires_at = entry
+    if time.monotonic() >= expires_at:
+        _CLERK_USER_ID_CACHE.pop((issuer, sub), None)
+        return None
+    return user_id
 
 
 def extract_clerk_token(request: Request) -> str | None:
@@ -246,4 +271,33 @@ async def authenticate_clerk_request(
     claims = await asyncio.to_thread(verify_clerk_token, token, settings)
     if claims is None:
         return None
-    return await resolve_clerk_user(session, claims, settings)
+    user = await resolve_clerk_user(session, claims, settings)
+    if user is not None:
+        issuer = settings.effective_clerk_issuer() or ""
+        _cache_clerk_user_id(issuer, claims.sub, user.id)
+    return user
+
+
+async def authenticate_clerk_user_id(
+    request: Request,
+    settings: Settings,
+) -> str | None:
+    """Resolve a Clerk-authenticated user_id without a DB hit when cached."""
+    if not settings.is_clerk_enabled():
+        return None
+    token = extract_clerk_token(request)
+    if not token:
+        return None
+    claims = await asyncio.to_thread(verify_clerk_token, token, settings)
+    if claims is None:
+        return None
+    issuer = settings.effective_clerk_issuer() or ""
+    cached_id = _lookup_cached_clerk_user_id(issuer, claims.sub)
+    if cached_id is not None:
+        return cached_id
+    async with request.app.state.sessionmaker() as session:
+        user = await resolve_clerk_user(session, claims, settings)
+        if user is None:
+            return None
+        _cache_clerk_user_id(issuer, claims.sub, user.id)
+        return user.id

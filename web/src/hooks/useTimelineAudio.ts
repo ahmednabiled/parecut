@@ -55,6 +55,8 @@ export function useTimelineAudio(
   const masterRef = useRef<HTMLAudioElement | null>(null);
   const timeRef = useRef(0);
   const lastUiRef = useRef(0);
+  const lastMeterRef = useRef(0);
+  const levelListenersRef = useRef(new Set<(levels: Levels) => void>());
   const seekTargetRef = useRef<number | null>(null);
   const seekStartedRef = useRef(0);
   const lastResyncRef = useRef(new Map<string, number>());
@@ -64,7 +66,19 @@ export function useTimelineAudio(
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [levels, setLevels] = useState<Levels>({ left: 0, right: 0 });
+
+  const emitLevels = useCallback((next: Levels) => {
+    for (const listener of levelListenersRef.current) {
+      listener(next);
+    }
+  }, []);
+
+  const subscribeLevels = useCallback((listener: (levels: Levels) => void) => {
+    levelListenersRef.current.add(listener);
+    return () => {
+      levelListenersRef.current.delete(listener);
+    };
+  }, []);
 
   const pickMaster = useCallback((): HTMLAudioElement | null => {
     for (const [id, element] of elements.current.entries()) {
@@ -138,12 +152,12 @@ export function useTimelineAudio(
       setCurrentTime(master.currentTime);
     }
     setIsPlaying(false);
-    setLevels({ left: 0, right: 0 });
+    emitLevels({ left: 0, right: 0 });
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-  }, []);
+  }, [emitLevels]);
 
   const tick = useCallback(function tick() {
     const master = masterRef.current;
@@ -217,10 +231,9 @@ export function useTimelineAudio(
     }
 
     const now = performance.now();
-    if (now - lastUiRef.current >= 100) {
-      lastUiRef.current = now;
-      setCurrentTime(timeRef.current);
-
+    // Drive the live output meter at ~30fps via direct DOM subscription (zero React re-renders).
+    if (now - lastMeterRef.current >= 33 && levelListenersRef.current.size > 0) {
+      lastMeterRef.current = now;
       const analyser = analyserRef.current;
       if (analyser) {
         if (
@@ -233,19 +246,26 @@ export function useTimelineAudio(
         analyser.getByteTimeDomainData(data);
         let sum = 0;
         let peak = 0;
-        for (const value of data) {
-          const sample = (value - 128) / 128;
+        for (let i = 0; i < data.length; i += 1) {
+          const sample = (data[i] - 128) / 128;
           sum += sample * sample;
-          peak = Math.max(peak, Math.abs(sample));
+          const abs = sample < 0 ? -sample : sample;
+          if (abs > peak) peak = abs;
         }
         const rms = Math.sqrt(sum / data.length);
         const level = Math.min(1, Math.max(rms * 2.4, peak * 0.6));
-        setLevels({ left: level, right: level });
+        emitLevels({ left: level, right: level });
       }
     }
 
+    // Playhead already animates at 60fps via rAF translate3d; 4Hz React clock keeps captions crisp with minimal renders.
+    if (now - lastUiRef.current >= 250) {
+      lastUiRef.current = now;
+      setCurrentTime(timeRef.current);
+    }
+
     rafRef.current = requestAnimationFrame(tick);
-  }, [pause]);
+  }, [emitLevels, pause]);
 
   const ensureGraph = useCallback(() => {
     const Ctor =
@@ -266,8 +286,12 @@ export function useTimelineAudio(
 
     const context = contextRef.current;
     const analyser = analyserRef.current as AnalyserNode;
+    const masterEl = pickMaster();
     for (const [id, element] of elements.current) {
+      const isActiveTrack = !mutedRef.current[id] || element === masterEl;
       if (!sourcesRef.current.has(id)) {
+        // Lazily create Web Audio DSP nodes only when a track is unmuted or selected as master.
+        if (!isActiveTrack) continue;
         try {
           const source = context.createMediaElementSource(element);
           const gain = context.createGain();
@@ -291,7 +315,7 @@ export function useTimelineAudio(
       element.volume = 1;
     }
     return context;
-  }, []);
+  }, [pickMaster]);
 
   const play = useCallback(async () => {
     const entries = Array.from(elements.current.entries());
@@ -456,6 +480,10 @@ export function useTimelineAudio(
 
   useEffect(() => {
     mutedRef.current = muted;
+    if (contextRef.current) {
+      // Connect any newly-unmuted track lazily before adjusting gains.
+      ensureGraph();
+    }
     for (const [id, gain] of gainsRef.current) {
       // oxlint-disable-next-line react/immutability
       gain.gain.value = muted[id] ? 0 : 1;
@@ -488,7 +516,7 @@ export function useTimelineAudio(
         void element.play().catch(() => undefined);
       }
     }
-  }, [muted, pickMaster]);
+  }, [muted, ensureGraph, pickMaster]);
 
   useEffect(() => {
     studioParamsByTrackRef.current = studioParamsByTrack;
@@ -540,7 +568,7 @@ export function useTimelineAudio(
     registerTrack,
     isPlaying,
     currentTime,
-    levels,
+    subscribeLevels,
     play,
     pause,
     seek,

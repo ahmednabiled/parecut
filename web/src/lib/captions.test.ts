@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   chunkCaptions,
   cueAt,
+  cueForTime,
   cuesToSrt,
   formatSrtTime,
   parseTranscript,
@@ -108,5 +109,20 @@ describe("caption helpers", () => {
       end: 6.0,
       text: "after pause",
     });
+  });
+
+  it("finds active cues in O(log N) via cueForTime across gaps and large lists", () => {
+    expect(cueForTime([], 5)).toBeNull();
+    const many = Array.from({ length: 1000 }, (_, i) => ({
+      speaker: "SPEAKER_00",
+      start: i * 2 + 1,
+      end: i * 2 + 2.5,
+      text: `cue-${i}`,
+    }));
+    expect(cueForTime(many, 0)?.text).toBe("cue-0");
+    expect(cueForTime(many, 1.5)?.text).toBe("cue-0");
+    expect(cueForTime(many, 500.2)?.text).toBe("cue-249");
+    expect(cueForTime(many, 501.0)?.text).toBe("cue-250");
+    expect(cueForTime(many, 99999)?.text).toBe("cue-999");
   });
 });

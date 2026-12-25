@@ -129,6 +129,16 @@ def range_bounds(value: str | None, total: int) -> tuple[int, int] | None:
     return start, end
 
 
+MEDIA_SIZE_CACHE: dict[str, int] = {}
+MEDIA_SIZE_CACHE_LIMIT = 512
+
+
+def _cache_media_size(key: str, size: int) -> None:
+    MEDIA_SIZE_CACHE[key] = size
+    while len(MEDIA_SIZE_CACHE) > MEDIA_SIZE_CACHE_LIMIT:
+        MEDIA_SIZE_CACHE.pop(next(iter(MEDIA_SIZE_CACHE)))
+
+
 async def media_response(
     request: Request,
     storage: ObjectStorage,
@@ -136,16 +146,33 @@ async def media_response(
     media_type: str,
     filename: str,
 ) -> Response:
-    if not await storage.exists(key):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found"
-        )
-    total = await storage.size(key)
+    is_immutable_media = media_type not in TEXT_MEDIA_TYPES.values()
+    total: int | None = MEDIA_SIZE_CACHE.get(key) if is_immutable_media else None
+    if total is None:
+        stat_fn = getattr(storage, "stat_size", None)
+        if callable(stat_fn):
+            total = await stat_fn(key)
+        else:
+            if not await storage.exists(key):
+                total = None
+            else:
+                total = await storage.size(key)
+        if total is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found"
+            )
+        if is_immutable_media:
+            _cache_media_size(key, total)
+
     bounds = range_bounds(request.headers.get("range"), total)
     safe_filename = filename.replace('"', "").replace("\r", "").replace("\n", "")
     headers = {
         "Accept-Ranges": "bytes",
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": (
+            "private, max-age=86400"
+            if is_immutable_media
+            else "private, no-cache"
+        ),
         "Content-Disposition": f'inline; filename="{safe_filename}"',
     }
     if total <= 0:
@@ -314,12 +341,11 @@ async def peaks_payload(
 
     cache_object = _peaks_cache_object(key, points)
     try:
-        if await storage.exists(cache_object):
-            cached = json.loads(await storage.get(cache_object))
-            if isinstance(cached, list):
-                peaks = [float(value) for value in cached]
-                _cache_peaks(cache_key, peaks)
-                return {"peaks": peaks}
+        cached = json.loads(await storage.get(cache_object))
+        if isinstance(cached, list):
+            peaks = [float(value) for value in cached]
+            _cache_peaks(cache_key, peaks)
+            return {"peaks": peaks}
     except Exception:
         # A missing or unreadable cache must never block the waveform.
         pass
@@ -533,6 +559,7 @@ async def delete_job(
     await session.commit()
 
     for key in storage_keys:
+        MEDIA_SIZE_CACHE.pop(key, None)
         try:
             await storage.delete(key)
         except Exception:
@@ -647,18 +674,27 @@ async def artifact_content(
     storage: ObjectStorage = Depends(get_storage),
 ) -> Response:
     async with request.app.state.sessionmaker() as session:
-        job = await _load_job_for_user(session, user_id, job_id)
-        artifact = await session.get(JobArtifact, artifact_id)
-        if artifact is None or artifact.job_id != job.id:
+        row = (
+            await session.exec(
+                select(JobArtifact.r2_key, JobArtifact.format)
+                .join(Job, Job.id == JobArtifact.job_id)
+                .where(
+                    JobArtifact.id == artifact_id,
+                    Job.id == job_id,
+                    Job.user_id == user_id,
+                )
+            )
+        ).first()
+        if row is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found"
             )
-        media_type = CONTENT_MEDIA_TYPES.get(artifact.format) or (
-            mimetypes.guess_type(Path(artifact.r2_key).name)[0]
+        key, fmt = row
+        media_type = CONTENT_MEDIA_TYPES.get(fmt) or (
+            mimetypes.guess_type(Path(key).name)[0]
             or "application/octet-stream"
         )
-        filename = Path(artifact.r2_key).name.replace('"', "")
-        key = artifact.r2_key
+        filename = Path(key).name.replace('"', "")
     return await media_response(request, storage, key, media_type, filename)
 
 
@@ -673,15 +709,24 @@ async def artifact_peaks(
     storage: ObjectStorage = Depends(get_storage),
 ) -> dict[str, list[float]]:
     async with request.app.state.sessionmaker() as session:
-        job = await _load_job_for_user(session, user_id, job_id)
-        artifact = await session.get(JobArtifact, artifact_id)
-        if artifact is None or artifact.job_id != job.id:
+        row = (
+            await session.exec(
+                select(JobArtifact.r2_key)
+                .join(Job, Job.id == JobArtifact.job_id)
+                .where(
+                    JobArtifact.id == artifact_id,
+                    Job.id == job_id,
+                    Job.user_id == user_id,
+                )
+            )
+        ).first()
+        if row is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found"
             )
-        key = artifact.r2_key
+        key = row
     result = await peaks_payload(storage, key, points)
-    response.headers["Cache-Control"] = "private, max-age=3600"
+    response.headers["Cache-Control"] = "private, max-age=86400"
     return result
 
 
@@ -891,6 +936,7 @@ async def delete_artifact(
             await session.delete(owner)
     await session.commit()
 
+    MEDIA_SIZE_CACHE.pop(artifact_key, None)
     try:
         await storage.delete(artifact_key)
     except Exception:

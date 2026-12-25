@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import JSON, Column, Numeric
+from sqlalchemy import JSON, Column, Index, Numeric
 from sqlmodel import Field, SQLModel
 
 
@@ -17,6 +17,9 @@ def new_id() -> str:
 
 class User(SQLModel, table=True):
     __tablename__ = "users"
+    __table_args__ = (
+        Index("ix_users_oauth_provider_sub", "oauth_provider", "oauth_sub"),
+    )
 
     id: str = Field(default_factory=new_id, primary_key=True)
     email: str = Field(unique=True, index=True)
@@ -46,6 +49,9 @@ class UserProfile(SQLModel, table=True):
 
 class CreditLedger(SQLModel, table=True):
     __tablename__ = "credit_ledger"
+    __table_args__ = (
+        Index("ix_credit_ledger_user_created", "user_id", "created_at"),
+    )
 
     id: str = Field(default_factory=new_id, primary_key=True)
     user_id: str = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
@@ -62,6 +68,10 @@ class CreditLedger(SQLModel, table=True):
 
 class Job(SQLModel, table=True):
     __tablename__ = "jobs"
+    __table_args__ = (
+        Index("ix_jobs_user_parent_created", "user_id", "parent_job_id", "created_at"),
+        Index("ix_jobs_parent_created", "parent_job_id", "created_at"),
+    )
 
     id: str = Field(default_factory=new_id, primary_key=True)
     user_id: str = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
@@ -93,6 +103,9 @@ class Job(SQLModel, table=True):
 
 class JobArtifact(SQLModel, table=True):
     __tablename__ = "job_artifacts"
+    __table_args__ = (
+        Index("ix_job_artifacts_job_created", "job_id", "created_at"),
+    )
 
     id: str = Field(default_factory=new_id, primary_key=True)
     job_id: str = Field(foreign_key="jobs.id", index=True, ondelete="CASCADE")

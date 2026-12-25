@@ -566,6 +566,10 @@ export default function Landing() {
             <img
               src="/brand/login-logo.png"
               alt="Parecut"
+              width={572}
+              height={600}
+              decoding="async"
+              fetchPriority="high"
               className="h-9 w-auto"
             />
           </Link>

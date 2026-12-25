@@ -129,6 +129,9 @@ export default function AppShell() {
             <img
               src="/brand/login-logo.png"
               alt="Parecut"
+              width={572}
+              height={600}
+              decoding="async"
               className="h-14 w-auto"
             />
           </NavLink>
@@ -250,6 +253,9 @@ export default function AppShell() {
             <img
               src="/brand/login-logo.png"
               alt="Parecut"
+              width={572}
+              height={600}
+              decoding="async"
               className="h-12 w-auto"
             />
           </div>
