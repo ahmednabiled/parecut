@@ -42,8 +42,6 @@ interface TimelineProps {
   levels: { left: number; right: number };
   processing: ProcessingRun[];
   studioParamsByTrack?: Record<string, RealtimeStudioParams>;
-  trackVolumesDb?: Record<string, number>;
-  onChangeTrackVolume?: (id: string, volumeDb: number) => void;
   onMergeTracks?: (trackIds: string[], label: string) => Promise<void>;
   onAuditionMergeTracks?: (trackIds: string[]) => void;
   merging?: boolean;
@@ -298,13 +296,11 @@ const TimeRuler = memo(function TimeRuler({
   );
 });
 
-function formatVolumeDb(db: number): string {
-  const normalized = Math.abs(db) < 0.05 ? 0 : db;
-  const formatted =
-    Math.abs(normalized - Math.round(normalized)) < 0.05
-      ? `${Math.round(normalized)}`
-      : normalized.toFixed(1);
-  return `${normalized > 0 ? "+" : ""}${formatted} dB`;
+interface MarqueeRect {
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
 }
 
 function defaultMergedLabel(selected: EditorTrack[]): string {
@@ -327,19 +323,15 @@ const TrackRow = memo(function TrackRow({
   tone,
   isMuted,
   isSelected,
-  mergeMode,
-  isMergeChecked,
+  isMultiSelected,
   trackStudio,
-  volumeDb,
   isPendingDelete,
   deleting,
   waveWidth,
   startRatio,
   zoom,
   onToggleMute,
-  onSelectTrack,
-  onToggleMergeTrack,
-  onChangeVolume,
+  onTrackLabelClick,
   onRequestDelete,
   onCancelDelete,
   onConfirmDelete,
@@ -351,23 +343,23 @@ const TrackRow = memo(function TrackRow({
   tone: TrackTone;
   isMuted: boolean;
   isSelected: boolean;
-  mergeMode: boolean;
-  isMergeChecked: boolean;
+  isMultiSelected: boolean;
   trackStudio?: RealtimeStudioParams;
-  volumeDb: number;
   isPendingDelete: boolean;
   deleting: boolean;
   waveWidth: number;
   startRatio: number;
   zoom: number;
   onToggleMute: (id: string) => void;
-  onSelectTrack: (id: string) => void;
-  onToggleMergeTrack: (id: string) => void;
-  onChangeVolume?: (id: string, volumeDb: number) => void;
+  onTrackLabelClick: (
+    id: string,
+    modifiers: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
+  ) => void;
   onRequestDelete: (id: string) => void;
   onCancelDelete: () => void;
   onConfirmDelete: (id: string) => void;
 }) {
+  const highlighted = isSelected || isMultiSelected;
   return (
     <div>
       {groupChanged ? (
@@ -381,7 +373,7 @@ const TrackRow = memo(function TrackRow({
           </p>
         </div>
       ) : null}
-      <div className="flex items-center gap-2 py-1">
+      <div className="flex items-center gap-2 py-1" data-track-row={track.id}>
         <button
           type="button"
           onClick={(event) => {
@@ -395,10 +387,10 @@ const TrackRow = memo(function TrackRow({
         </button>
         <div
           className={`relative h-10 min-w-0 flex-1 overflow-hidden rounded border transition-[border-color] duration-150 ease-standard ${
-            isMuted && !isSelected ? "opacity-60" : ""
+            isMuted && !highlighted ? "opacity-60" : ""
           }`}
           style={{
-            borderColor: isSelected ? "transparent" : tone.border,
+            borderColor: highlighted ? "transparent" : tone.border,
             backgroundColor: tone.lane,
           }}
         >
@@ -409,7 +401,7 @@ const TrackRow = memo(function TrackRow({
             startRatio={startRatio}
             zoom={zoom}
           />
-          {isSelected ? (
+          {highlighted ? (
             <>
               <span
                 className="pointer-events-none absolute inset-0"
@@ -437,192 +429,128 @@ const TrackRow = memo(function TrackRow({
             </div>
           ) : null}
           <div className="pointer-events-none absolute inset-0 flex items-center justify-between gap-2 px-2">
-            <div className="pointer-events-auto flex min-w-0 max-w-[58%] items-center gap-1.5">
-              {mergeMode ? (
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={isMergeChecked}
-                  aria-label={`Select ${track.label} to merge`}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onToggleMergeTrack(track.id);
-                  }}
-                  className={`grid size-4 shrink-0 place-items-center rounded border transition-colors duration-150 ease-standard ${
-                    isMergeChecked
-                      ? "border-primary bg-primary text-on-primary"
-                      : "border-outline bg-surface-container/95 text-transparent hover:border-on-surface"
-                  }`}
-                >
-                  <Icon name="check" size={12} />
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  if (event.ctrlKey || event.metaKey) {
-                    onToggleMergeTrack(track.id);
-                    return;
-                  }
-                  onSelectTrack(track.id);
-                }}
-                aria-pressed={isSelected}
-                aria-label={`Use ${track.label} as the effect input`}
-                title="Click to select · Ctrl/Cmd+click to select for merge"
-                className={`min-w-0 rounded px-1.5 py-0.5 text-left text-[11px] font-medium transition-colors duration-150 ease-standard ${
-                  isSelected
-                    ? ""
-                    : `bg-surface-container/90 hover:bg-surface-container-highest ${
-                        isMuted ? "text-on-surface-variant" : "text-on-surface"
-                      }`
-                }`}
-                style={
-                  isSelected
-                    ? {
-                        backgroundColor: SELECTION_COLOR,
-                        color: "#0b0b0b",
-                      }
-                    : undefined
-                }
-              >
-                <span className="flex min-w-0 items-center gap-1.5">
-                  {isSelected ? (
-                    <span
-                      className="size-1.5 shrink-0 rounded-full bg-current"
-                      aria-hidden="true"
-                    />
-                  ) : null}
-                  <span className="truncate">{track.label}</span>
-                  {trackStudio?.enabled ? (
-                    <span
-                      className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] leading-none ${
-                        isSelected
-                          ? "bg-black/15 text-[#0b0b0b]"
-                          : "border border-outline-variant bg-surface-container-high text-on-surface"
-                      }`}
-                    >
-                      {Math.abs(trackStudio.gain_db) >= 0.05
-                        ? `FX ${trackStudio.gain_db > 0 ? "+" : ""}${trackStudio.gain_db.toFixed(1)} dB`
-                        : "FX"}
-                    </span>
-                  ) : null}
-                </span>
-              </button>
-            </div>
-            <span className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-md border border-outline-variant/80 bg-surface-container/95 px-1.5 py-0.5 backdrop-blur-[2px]">
-              {onChangeVolume ? (
-                <span
-                  className="hidden items-center gap-1.5 sm:inline-flex"
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  <input
-                    type="range"
-                    min={-24}
-                    max={12}
-                    step={0.5}
-                    value={volumeDb}
-                    aria-label={`Volume for ${track.label}`}
-                    title={`Track volume (${formatVolumeDb(volumeDb)})`}
-                    onChange={(event) =>
-                      onChangeVolume(track.id, Number(event.target.value))
+            <button
+              type="button"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onTrackLabelClick(track.id, {
+                  ctrlKey: event.ctrlKey,
+                  metaKey: event.metaKey,
+                  shiftKey: event.shiftKey,
+                });
+              }}
+              aria-pressed={highlighted}
+              aria-label={`Use ${track.label} as the effect input`}
+              title="Click to select · Ctrl/Shift+click or drag rectangle to multi-select"
+              className={`pointer-events-auto max-w-[78%] rounded px-1.5 py-0.5 text-left text-[11px] font-medium transition-colors duration-150 ease-standard ${
+                highlighted
+                  ? ""
+                  : `bg-surface-container/90 hover:bg-surface-container-highest ${
+                      isMuted ? "text-on-surface-variant" : "text-on-surface"
+                    }`
+              }`}
+              style={
+                highlighted
+                  ? {
+                      backgroundColor: SELECTION_COLOR,
+                      color: "#0b0b0b",
                     }
-                    className="h-1 w-14 cursor-pointer accent-primary"
+                  : undefined
+              }
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                {highlighted ? (
+                  <span
+                    className="size-1.5 shrink-0 rounded-full bg-current"
+                    aria-hidden="true"
                   />
-                  <button
-                    type="button"
-                    onClick={() => onChangeVolume(track.id, 0)}
-                    title="Click to reset volume to 0 dB"
-                    aria-label={`Reset volume for ${track.label}`}
-                    className={`w-11 text-right font-mono text-[10px] leading-none transition-colors duration-150 ease-standard ${
-                      Math.abs(volumeDb) >= 0.05
-                        ? "text-on-surface"
-                        : "text-on-surface-variant hover:text-on-surface"
+                ) : null}
+                <span className="truncate">{track.label}</span>
+                {trackStudio?.enabled ? (
+                  <span
+                    className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] leading-none ${
+                      highlighted
+                        ? "bg-black/15 text-[#0b0b0b]"
+                        : "border border-outline-variant bg-surface-container-high text-on-surface"
                     }`}
                   >
-                    {formatVolumeDb(volumeDb)}
-                  </button>
-                </span>
-              ) : null}
-              {track.artifact ? (
-                <>
-                  {onChangeVolume ? (
-                    <span
-                      aria-hidden="true"
-                      className="hidden h-3 w-px bg-outline-variant sm:inline-block"
-                    />
-                  ) : null}
-                  {isPendingDelete ? (
-                    <>
-                      <span className="px-1 text-[10px] font-medium text-error">
-                        Delete?
+                    {Math.abs(trackStudio.gain_db) >= 0.05
+                      ? `FX ${trackStudio.gain_db > 0 ? "+" : ""}${trackStudio.gain_db.toFixed(1)} dB`
+                      : "FX"}
+                  </span>
+                ) : null}
+              </span>
+            </button>
+            {track.artifact ? (
+              <span className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-md border border-outline-variant/80 bg-surface-container/95 px-1 py-0.5 backdrop-blur-[2px]">
+                {isPendingDelete ? (
+                  <>
+                    <span className="px-1 text-[10px] font-medium text-error">
+                      Delete?
+                    </span>
+                    <button
+                      type="button"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onConfirmDelete(track.id);
+                      }}
+                      aria-label={`Confirm deleting ${track.label}`}
+                      className="grid size-5 place-items-center rounded text-error transition-colors duration-150 ease-standard hover:bg-error-container"
+                    >
+                      <Icon name="check" size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onCancelDelete();
+                      }}
+                      aria-label="Cancel delete"
+                      className="grid size-5 place-items-center rounded text-on-surface/80 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
+                    >
+                      <Icon name="close" size={14} />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <a
+                      href={track.artifact.download_url}
+                      download
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => event.stopPropagation()}
+                      aria-label={`Download ${track.label}`}
+                      title="Download track"
+                      className="grid size-5 place-items-center rounded text-on-surface/85 transition-colors duration-150 ease-standard hover:bg-surface-container-highest hover:text-on-surface"
+                    >
+                      <Icon name="download" size={14} />
+                    </a>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onRequestDelete(track.id);
+                      }}
+                      aria-label={`Delete ${track.label}`}
+                      title="Delete track"
+                      className="grid size-5 place-items-center rounded text-on-surface/85 transition-colors duration-150 ease-standard hover:bg-error-container hover:text-error disabled:opacity-60"
+                    >
+                      <span className="grid size-3.5 place-items-center">
+                        {deleting ? (
+                          <span className="spinner" aria-hidden="true" />
+                        ) : (
+                          <Icon name="delete" size={14} />
+                        )}
                       </span>
-                      <button
-                        type="button"
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onConfirmDelete(track.id);
-                        }}
-                        aria-label={`Confirm deleting ${track.label}`}
-                        className="grid size-5 place-items-center rounded text-error transition-colors duration-150 ease-standard hover:bg-error-container"
-                      >
-                        <Icon name="check" size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onCancelDelete();
-                        }}
-                        aria-label="Cancel delete"
-                        className="grid size-5 place-items-center rounded text-on-surface/80 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
-                      >
-                        <Icon name="close" size={14} />
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <a
-                        href={track.artifact.download_url}
-                        download
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => event.stopPropagation()}
-                        aria-label={`Download ${track.label}`}
-                        title="Download track"
-                        className="grid size-5 place-items-center rounded text-on-surface/85 transition-colors duration-150 ease-standard hover:bg-surface-container-highest hover:text-on-surface"
-                      >
-                        <Icon name="download" size={14} />
-                      </a>
-                      <button
-                        type="button"
-                        disabled={deleting}
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onRequestDelete(track.id);
-                        }}
-                        aria-label={`Delete ${track.label}`}
-                        title="Delete track"
-                        className="grid size-5 place-items-center rounded text-on-surface/85 transition-colors duration-150 ease-standard hover:bg-error-container hover:text-error disabled:opacity-60"
-                      >
-                        <span className="grid size-3.5 place-items-center">
-                          {deleting ? (
-                            <span className="spinner" aria-hidden="true" />
-                          ) : (
-                            <Icon name="delete" size={14} />
-                          )}
-                        </span>
-                      </button>
-                    </>
-                  )}
-                </>
-              ) : null}
-            </span>
+                    </button>
+                  </>
+                )}
+              </span>
+            ) : null}
           </div>
         </div>
       </div>
@@ -798,8 +726,6 @@ function Timeline({
   levels,
   processing,
   studioParamsByTrack,
-  trackVolumesDb,
-  onChangeTrackVolume,
   onMergeTracks,
   onAuditionMergeTracks,
   merging = false,
@@ -810,6 +736,13 @@ function Timeline({
   const playheadRef = useRef<HTMLDivElement | null>(null);
   const scrubbingRef = useRef(false);
   const panningRef = useRef(false);
+  const marqueeActiveRef = useRef(false);
+  const laneDownPosRef = useRef<{
+    clientX: number;
+    clientY: number;
+    localX: number;
+    localY: number;
+  } | null>(null);
   const panStartXRef = useRef(0);
   const panStartRatioRef = useRef(0);
   const pendingSeekRef = useRef<number | null>(null);
@@ -818,9 +751,9 @@ function Timeline({
 
   const [scrubbing, setScrubbing] = useState(false);
   const [panning, setPanning] = useState(false);
+  const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
-  const [mergeMode, setMergeMode] = useState(false);
-  const [rawMergeIds, setRawMergeIds] = useState<string[]>([]);
+  const [rawMultiIds, setRawMultiIds] = useState<string[]>([]);
   const [mergeLabelDraft, setMergeLabelDraft] = useState("");
   const [containerWidth, setContainerWidth] = useState(800);
   const [rawViewport, setViewport] = useState<TimelineViewport>(DEFAULT_VIEWPORT);
@@ -829,17 +762,17 @@ function Timeline({
     () => new Set(tracks.map((track) => track.id)),
     [tracks],
   );
-  const mergeIds = useMemo(
-    () => rawMergeIds.filter((trackId) => trackIdSet.has(trackId)),
-    [rawMergeIds, trackIdSet],
+  const multiSelectedIds = useMemo(
+    () => rawMultiIds.filter((trackId) => trackIdSet.has(trackId)),
+    [rawMultiIds, trackIdSet],
   );
-  const unmutedTrackIds = useMemo(
-    () => tracks.filter((track) => !muted[track.id]).map((track) => track.id),
-    [tracks, muted],
+  const multiSelectedSet = useMemo(
+    () => new Set(multiSelectedIds),
+    [multiSelectedIds],
   );
   const selectedMergeTracks = useMemo(
-    () => tracks.filter((track) => mergeIds.includes(track.id)),
-    [tracks, mergeIds],
+    () => tracks.filter((track) => multiSelectedSet.has(track.id)),
+    [tracks, multiSelectedSet],
   );
   const suggestedMergeLabel = useMemo(
     () =>
@@ -849,64 +782,108 @@ function Timeline({
     [selectedMergeTracks],
   );
 
-  const openMergeMode = useCallback(() => {
-    const seed =
-      unmutedTrackIds.length >= 2
-        ? unmutedTrackIds
-        : unmutedTrackIds.length === 1
-          ? unmutedTrackIds
-          : [selectedTrackId];
-    setMergeMode(true);
-    setRawMergeIds(seed);
-    setMergeLabelDraft("");
-    if (seed.length >= 2) {
-      onAuditionMergeTracks?.(seed);
-    }
-  }, [onAuditionMergeTracks, selectedTrackId, unmutedTrackIds]);
-
-  const closeMergeMode = useCallback(() => {
-    setMergeMode(false);
-    setRawMergeIds([]);
+  const clearMultiSelect = useCallback(() => {
+    setRawMultiIds([]);
     setMergeLabelDraft("");
   }, []);
 
-  const handleToggleMergeTrack = useCallback(
-    (trackId: string) => {
-      if (!mergeMode) {
-        const seed = Array.from(new Set([selectedTrackId, trackId]));
-        setMergeMode(true);
-        setRawMergeIds(seed);
-        setMergeLabelDraft("");
-        if (seed.length >= 2) {
-          onAuditionMergeTracks?.(seed);
+  useEffect(() => {
+    if (multiSelectedIds.length === 0) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        clearMultiSelect();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [clearMultiSelect, multiSelectedIds.length]);
+
+  const handleTrackLabelClick = useCallback(
+    (
+      trackId: string,
+      modifiers: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
+    ) => {
+      if (modifiers.ctrlKey || modifiers.metaKey) {
+        const base =
+          multiSelectedIds.length > 0 ? multiSelectedIds : [selectedTrackId];
+        const next = base.includes(trackId)
+          ? base.filter((item) => item !== trackId)
+          : [...base, trackId];
+        if (next.length <= 1) {
+          setRawMultiIds([]);
+          if (next[0]) onSelectTrack(next[0]);
+        } else {
+          setRawMultiIds(next);
         }
         return;
       }
-      const next = mergeIds.includes(trackId)
-        ? mergeIds.filter((item) => item !== trackId)
-        : [...mergeIds, trackId];
-      setRawMergeIds(next);
-      if (next.length >= 2) {
-        onAuditionMergeTracks?.(next);
+
+      if (modifiers.shiftKey) {
+        const anchorId = multiSelectedIds[0] ?? selectedTrackId;
+        const anchorIndex = tracks.findIndex((t) => t.id === anchorId);
+        const clickedIndex = tracks.findIndex((t) => t.id === trackId);
+        if (anchorIndex !== -1 && clickedIndex !== -1) {
+          const [lo, hi] =
+            anchorIndex <= clickedIndex
+              ? [anchorIndex, clickedIndex]
+              : [clickedIndex, anchorIndex];
+          const rangeIds = tracks.slice(lo, hi + 1).map((t) => t.id);
+          if (rangeIds.length >= 2) {
+            setRawMultiIds(rangeIds);
+            return;
+          }
+        }
       }
+
+      setRawMultiIds([]);
+      setMergeLabelDraft("");
+      onSelectTrack(trackId);
     },
-    [mergeIds, mergeMode, onAuditionMergeTracks, selectedTrackId],
+    [multiSelectedIds, onSelectTrack, selectedTrackId, tracks],
   );
 
+  const hitTestMarquee = useCallback((rect: MarqueeRect): string[] => {
+    const lane = laneRef.current;
+    if (!lane) return [];
+    const laneBounds = lane.getBoundingClientRect();
+    const selTop = Math.min(rect.startY, rect.currentY);
+    const selBottom = Math.max(rect.startY, rect.currentY);
+    const selLeft = Math.min(rect.startX, rect.currentX);
+    const selRight = Math.max(rect.startX, rect.currentX);
+
+    const rows = lane.querySelectorAll<HTMLElement>("[data-track-row]");
+    const hits: string[] = [];
+    rows.forEach((row) => {
+      const id = row.dataset.trackRow;
+      if (!id) return;
+      const box = row.getBoundingClientRect();
+      const rowTop = box.top - laneBounds.top + lane.scrollTop;
+      const rowBottom = box.bottom - laneBounds.top + lane.scrollTop;
+      const rowLeft = box.left - laneBounds.left + TRACK_OFFSET;
+      const rowRight = box.right - laneBounds.left;
+      const overlapsY = rowBottom >= selTop && rowTop <= selBottom;
+      const overlapsX = rowRight >= selLeft && rowLeft <= selRight;
+      if (overlapsY && overlapsX) {
+        hits.push(id);
+      }
+    });
+    return hits;
+  }, []);
+
   const handleConfirmMerge = useCallback(async () => {
-    if (!onMergeTracks || mergeIds.length < 2 || merging) return;
+    if (!onMergeTracks || multiSelectedIds.length < 2 || merging) return;
     const label = mergeLabelDraft.trim() || suggestedMergeLabel;
     try {
-      await onMergeTracks(mergeIds, label);
-      closeMergeMode();
+      await onMergeTracks(multiSelectedIds, label);
+      clearMultiSelect();
     } catch {
       // Error is rendered by parent via mergeError.
     }
   }, [
-    closeMergeMode,
-    mergeIds,
+    clearMultiSelect,
     mergeLabelDraft,
     merging,
+    multiSelectedIds,
     onMergeTracks,
     suggestedMergeLabel,
   ]);
@@ -1211,13 +1188,49 @@ function Timeline({
 
   const handlePointerDown = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.button === 1 && viewportRef.current.zoom > 1) {
+        startScrub(event, true);
+        return;
+      }
+      if (event.button !== 0) return;
+      const target = event.target as HTMLElement;
+      if (target.closest("button,a,input,select")) return;
+
+      if (event.ctrlKey || event.metaKey || event.shiftKey) {
+        const row = target.closest<HTMLElement>("[data-track-row]");
+        const rowId = row?.dataset.trackRow;
+        if (rowId) {
+          event.preventDefault();
+          event.stopPropagation();
+          handleTrackLabelClick(rowId, {
+            ctrlKey: event.ctrlKey,
+            metaKey: event.metaKey,
+            shiftKey: event.shiftKey,
+          });
+          return;
+        }
+      }
+
+      const lane = laneRef.current;
+      if (lane) {
+        const laneRect = lane.getBoundingClientRect();
+        laneDownPosRef.current = {
+          clientX: event.clientX,
+          clientY: event.clientY,
+          localX: event.clientX - laneRect.left,
+          localY: event.clientY - laneRect.top + lane.scrollTop,
+        };
+      }
+      marqueeActiveRef.current = false;
       startScrub(event, true);
     },
-    [startScrub],
+    [handleTrackLabelClick, startScrub],
   );
 
   const handleHandlePointerDown = useCallback(
     (event: React.PointerEvent<HTMLElement>) => {
+      laneDownPosRef.current = null;
+      marqueeActiveRef.current = false;
       startScrub(event, false);
     },
     [startScrub],
@@ -1239,11 +1252,42 @@ function Timeline({
         );
         return;
       }
+
+      const downPos = laneDownPosRef.current;
+      if (downPos && tracks.length >= 2) {
+        const dy = Math.abs(event.clientY - downPos.clientY);
+        if (!marqueeActiveRef.current && dy >= 8) {
+          marqueeActiveRef.current = true;
+          scrubbingRef.current = false;
+          setScrubbing(false);
+          if (seekRafRef.current !== null) {
+            cancelAnimationFrame(seekRafRef.current);
+            seekRafRef.current = null;
+          }
+          pendingSeekRef.current = null;
+        }
+        if (marqueeActiveRef.current) {
+          const lane = laneRef.current;
+          if (lane) {
+            const laneRect = lane.getBoundingClientRect();
+            const nextRect: MarqueeRect = {
+              startX: downPos.localX,
+              startY: downPos.localY,
+              currentX: event.clientX - laneRect.left,
+              currentY: event.clientY - laneRect.top + lane.scrollTop,
+            };
+            setMarquee(nextRect);
+            setRawMultiIds(hitTestMarquee(nextRect));
+          }
+          return;
+        }
+      }
+
       if (!scrubbingRef.current) return;
       const target = timeAt(event.clientX);
       if (target !== null) flushSeek(target);
     },
-    [flushSeek, timeAt],
+    [flushSeek, hitTestMarquee, timeAt, tracks.length],
   );
 
   const endScrub = useCallback(
@@ -1256,6 +1300,34 @@ function Timeline({
         }
         return;
       }
+      if (marqueeActiveRef.current) {
+        marqueeActiveRef.current = false;
+        const downPos = laneDownPosRef.current;
+        laneDownPosRef.current = null;
+        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+          event.currentTarget.releasePointerCapture?.(event.pointerId);
+        }
+        const lane = laneRef.current;
+        if (downPos && lane) {
+          const laneRect = lane.getBoundingClientRect();
+          const finalRect: MarqueeRect = {
+            startX: downPos.localX,
+            startY: downPos.localY,
+            currentX: event.clientX - laneRect.left,
+            currentY: event.clientY - laneRect.top + lane.scrollTop,
+          };
+          const hits = hitTestMarquee(finalRect);
+          if (hits.length === 1) {
+            setRawMultiIds([]);
+            onSelectTrack(hits[0]);
+          } else {
+            setRawMultiIds(hits);
+          }
+        }
+        setMarquee(null);
+        return;
+      }
+      laneDownPosRef.current = null;
       if (!scrubbingRef.current) return;
       scrubbingRef.current = false;
       setScrubbing(false);
@@ -1273,7 +1345,7 @@ function Timeline({
         onSeek(target);
       }
     },
-    [onSeek, paintPlayhead, timeAt],
+    [hitTestMarquee, onSeek, onSelectTrack, paintPlayhead, timeAt],
   );
 
   const playheadRatio =
@@ -1298,7 +1370,7 @@ function Timeline({
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-[12px] text-on-surface-variant">
-            Space to play · Alt/Ctrl+scroll to zoom · Shift+scroll to pan.
+            Space play · Drag box or Ctrl+click to multi-select · Alt/Ctrl+scroll zoom.
           </p>
           <div
             role="group"
@@ -1357,31 +1429,10 @@ function Timeline({
             />
             Auto-solo
           </button>
-          {onMergeTracks && tracks.length >= 2 ? (
-            <button
-              type="button"
-              aria-pressed={mergeMode}
-              onClick={mergeMode ? closeMergeMode : openMergeMode}
-              title="Select 2 or more stems, dial their volumes, and merge them into a nested track"
-              className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors duration-150 ease-standard ${
-                mergeMode
-                  ? "border-primary bg-primary text-on-primary"
-                  : unmutedTrackIds.length >= 2
-                    ? "border-on-surface bg-surface-container-high text-on-surface hover:bg-surface-container-highest"
-                    : "border-outline-variant bg-surface-container-low text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
-              }`}
-            >
-              {mergeMode
-                ? "Merging…"
-                : unmutedTrackIds.length >= 2
-                  ? `Merge open (${unmutedTrackIds.length})`
-                  : "Merge stems"}
-            </button>
-          ) : null}
         </div>
       </div>
 
-      {mergeMode ? (
+      {onMergeTracks && multiSelectedIds.length >= 2 ? (
         <div
           role="region"
           aria-label="Merge stems"
@@ -1389,9 +1440,7 @@ function Timeline({
         >
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
             <span className="text-[12px] font-medium text-on-surface">
-              {mergeIds.length >= 2
-                ? `Merge ${mergeIds.length} stems`
-                : "Select at least 2 stems to merge"}
+              {multiSelectedIds.length} stems selected
             </span>
             <input
               type="text"
@@ -1404,29 +1453,37 @@ function Timeline({
             />
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            {onAuditionMergeTracks ? (
+              <button
+                type="button"
+                disabled={merging}
+                onClick={() => onAuditionMergeTracks(multiSelectedIds)}
+                title="Unmute only the selected stems to audition their blend"
+                className="inline-flex h-7 items-center rounded-full border border-outline-variant px-2.5 text-[11px] font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high disabled:opacity-50"
+              >
+                Audition mix
+              </button>
+            ) : null}
             <button
               type="button"
               disabled={merging}
-              onClick={closeMergeMode}
+              onClick={clearMultiSelect}
               className="inline-flex h-7 items-center rounded-full border border-outline-variant px-2.5 text-[11px] font-medium text-on-surface-variant transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface disabled:opacity-50"
             >
-              Cancel
+              Clear
             </button>
             <button
               type="button"
-              disabled={mergeIds.length < 2 || merging}
+              disabled={merging}
               onClick={() => void handleConfirmMerge()}
               className="inline-flex h-7 items-center gap-1.5 rounded-full bg-primary px-3 text-[11px] font-medium text-on-primary transition-colors duration-150 ease-standard hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {merging ? <span className="spinner" aria-hidden="true" /> : null}
-              {merging ? "Merging…" : "Merge & add track"}
+              {merging ? "Merging…" : "Merge stems"}
             </button>
           </div>
           {mergeError ? (
-            <p
-              role="alert"
-              className="w-full text-[11px] text-error"
-            >
+            <p role="alert" className="w-full text-[11px] text-error">
               {mergeError}
             </p>
           ) : null}
@@ -1452,7 +1509,11 @@ function Timeline({
             <div
               ref={laneRef}
               className={`absolute inset-0 touch-none select-none overflow-y-auto overflow-x-hidden overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
-                scrubbing || panning ? "cursor-grabbing" : "cursor-default"
+                marquee
+                  ? "cursor-crosshair"
+                  : scrubbing || panning
+                    ? "cursor-grabbing"
+                    : "cursor-default"
               }`}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
@@ -1460,6 +1521,21 @@ function Timeline({
               onPointerCancel={endScrub}
               onLostPointerCapture={endScrub}
             >
+              {marquee ? (
+                <div
+                  data-testid="marquee-box"
+                  aria-hidden="true"
+                  className="pointer-events-none absolute z-30 rounded-sm border"
+                  style={{
+                    left: Math.min(marquee.startX, marquee.currentX),
+                    top: Math.min(marquee.startY, marquee.currentY),
+                    width: Math.abs(marquee.currentX - marquee.startX),
+                    height: Math.abs(marquee.currentY - marquee.startY),
+                    borderColor: SELECTION_COLOR,
+                    backgroundColor: "rgba(142, 192, 238, 0.14)",
+                  }}
+                />
+              ) : null}
               {tracks.map((track, index) => (
                 <TrackRow
                   key={track.id}
@@ -1471,20 +1547,19 @@ function Timeline({
                   peaksError={Boolean(peaksQueries[index]?.isError)}
                   tone={TRACK_TONES[index % TRACK_TONES.length]}
                   isMuted={Boolean(muted[track.id])}
-                  isSelected={selectedTrackId === track.id}
-                  mergeMode={mergeMode}
-                  isMergeChecked={mergeIds.includes(track.id)}
+                  isSelected={
+                    multiSelectedIds.length === 0 &&
+                    selectedTrackId === track.id
+                  }
+                  isMultiSelected={multiSelectedSet.has(track.id)}
                   trackStudio={studioParamsByTrack?.[track.id]}
-                  volumeDb={trackVolumesDb?.[track.id] ?? 0}
                   isPendingDelete={pendingDelete === track.id}
                   deleting={deletingTrackId === track.id}
                   waveWidth={usableWidth}
                   startRatio={viewport.startRatio}
                   zoom={viewport.zoom}
                   onToggleMute={onToggleMute}
-                  onSelectTrack={onSelectTrack}
-                  onToggleMergeTrack={handleToggleMergeTrack}
-                  onChangeVolume={onChangeTrackVolume}
+                  onTrackLabelClick={handleTrackLabelClick}
                   onRequestDelete={handleRequestDelete}
                   onCancelDelete={handleCancelDelete}
                   onConfirmDelete={handleConfirmDelete}

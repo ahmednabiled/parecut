@@ -303,31 +303,6 @@ function readStoredStudioMap(
   }
 }
 
-function readStoredVolumesMap(
-  storageKey: string | null,
-): Record<string, number> {
-  if (!storageKey) return {};
-  try {
-    const raw = window.localStorage.getItem(storageKey);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {};
-    }
-    const result: Record<string, number> = {};
-    for (const [trackId, value] of Object.entries(
-      parsed as Record<string, unknown>,
-    )) {
-      if (typeof value === "number" && Number.isFinite(value)) {
-        result[trackId] = clamp(value, -24, 12);
-      }
-    }
-    return result;
-  } catch {
-    return {};
-  }
-}
-
 export default function JobEditor() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -360,39 +335,6 @@ export default function JobEditor() {
         ? studioState.byTrack
         : readStoredStudioMap(studioStorageKey),
     [studioState, studioStorageKey],
-  );
-  const volumeStorageKey = id ? `parecut-track-volumes:${id}` : null;
-  const [volumeState, setVolumeState] = useState<{
-    key: string | null;
-    byTrack: Record<string, number>;
-  } | null>(null);
-  const trackVolumesDb = useMemo(
-    () =>
-      volumeState && volumeState.key === volumeStorageKey
-        ? volumeState.byTrack
-        : readStoredVolumesMap(volumeStorageKey),
-    [volumeState, volumeStorageKey],
-  );
-  const handleChangeTrackVolume = useCallback(
-    (trackId: string, volumeDb: number) => {
-      const clamped = clamp(volumeDb, -24, 12);
-      const updated = {
-        ...trackVolumesDb,
-        [trackId]: clamped,
-      };
-      if (volumeStorageKey) {
-        try {
-          window.localStorage.setItem(
-            volumeStorageKey,
-            JSON.stringify(updated),
-          );
-        } catch {
-          // Persistence is best effort.
-        }
-      }
-      setVolumeState({ key: volumeStorageKey, byTrack: updated });
-    },
-    [trackVolumesDb, volumeStorageKey],
   );
   const [merging, setMerging] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
@@ -571,16 +513,14 @@ export default function JobEditor() {
           label: track.label,
           src: track.src,
           params: studioParamsByTrack[track.id] ?? DEFAULT_STUDIO_PARAMS,
-          volumeDb: trackVolumesDb[track.id] ?? 0,
         })),
-    [tracks, mutedTracks, studioParamsByTrack, trackVolumesDb],
+    [tracks, mutedTracks, studioParamsByTrack],
   );
   const audio = useTimelineAudio(
     tracks,
     mutedTracks,
     duration > 0 ? duration : 3600,
     studioParamsByTrack,
-    trackVolumesDb,
   );
 
   const applyMutation = useMutation({
@@ -833,7 +773,6 @@ export default function JobEditor() {
           chosen.map((track) => ({
             src: track.src,
             params: studioParamsByTrack[track.id] ?? DEFAULT_STUDIO_PARAMS,
-            volumeDb: trackVolumesDb[track.id] ?? 0,
           })),
         );
 
@@ -897,7 +836,7 @@ export default function JobEditor() {
         setMerging(false);
       }
     },
-    [id, queryClient, studioParamsByTrack, trackVolumesDb, tracks],
+    [id, queryClient, studioParamsByTrack, tracks],
   );
 
   const { toggle: togglePlay } = audio;
@@ -1318,8 +1257,6 @@ export default function JobEditor() {
             levels={audio.levels}
             processing={processing}
             studioParamsByTrack={studioParamsByTrack}
-            trackVolumesDb={trackVolumesDb}
-            onChangeTrackVolume={handleChangeTrackVolume}
             onMergeTracks={handleMergeTracks}
             onAuditionMergeTracks={handleAuditionMergeTracks}
             merging={merging}
