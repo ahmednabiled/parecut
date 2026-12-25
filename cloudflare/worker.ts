@@ -256,16 +256,18 @@ export default {
     const edgeCache =
       cacheable && typeof caches !== "undefined" ? caches.default : null;
 
+    const isStaticOrApi =
+      url.pathname.startsWith("/assets/") ||
+      url.pathname.startsWith("/brand/") ||
+      url.pathname.startsWith("/media/") ||
+      url.pathname === "/api/auth/config" ||
+      url.pathname.includes(".");
+    const isSpaHtml = cacheable && !isStaticOrApi;
+
     if (edgeCache) {
       const keyedUrl = new URL(url.toString());
       // Collapse all SPA shell routes onto a single edge cache entry per deploy version.
-      const isStaticOrApi =
-        url.pathname.startsWith("/assets/") ||
-        url.pathname.startsWith("/brand/") ||
-        url.pathname.startsWith("/media/") ||
-        url.pathname === "/api/auth/config" ||
-        url.pathname.includes(".");
-      if (!isStaticOrApi) {
+      if (isSpaHtml) {
         keyedUrl.pathname = "/__spa_index__";
         keyedUrl.search = "";
       }
@@ -279,6 +281,10 @@ export default {
         if (cached) {
           const hitHeaders = new Headers(cached.headers);
           hitHeaders.set("x-parecut-cache", "HIT");
+          // Keep SPA HTML revalidating at the browser while Cloudflare edge caches per deploy version.
+          if (isSpaHtml) {
+            hitHeaders.set("cache-control", "no-cache");
+          }
           if (request.method === "HEAD") {
             return new Response(null, {
               status: cached.status,
@@ -310,9 +316,7 @@ export default {
     ) {
       const ttl = edgeCacheTtlSeconds(url.pathname);
       const cacheHeaders = new Headers(response.headers);
-      if (!cacheHeaders.has("cache-control")) {
-        cacheHeaders.set("cache-control", `public, max-age=${ttl}`);
-      }
+      cacheHeaders.set("cache-control", `public, max-age=${ttl}`);
       cacheHeaders.delete("vary");
       const toCache = new Response(response.clone().body, {
         status: response.status,
@@ -322,6 +326,16 @@ export default {
       ctx.waitUntil(
         edgeCache.put(cacheKey, toCache).catch(() => undefined),
       );
+    }
+
+    if (isSpaHtml && response.status === 200) {
+      const browserHeaders = new Headers(response.headers);
+      browserHeaders.set("cache-control", "no-cache");
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: browserHeaders,
+      });
     }
 
     return response;
