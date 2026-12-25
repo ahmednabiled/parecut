@@ -184,3 +184,80 @@ describe("Timeline NLE zoom & horizontal scroll", () => {
     expect(seekTime).toBeLessThan(25);
   });
 });
+
+describe("Timeline per-track volume and stem merging", () => {
+  const DENOISED_TRACK: EditorTrack = {
+    id: "art-clean",
+    label: "Denoised Audio (DeepFilterNet3)",
+    src: "/api/jobs/run-1/artifacts/art-clean/content",
+    peaksSrc: "/api/jobs/run-1/artifacts/art-clean/peaks",
+    kind: "audio",
+    group: "Noise reduction",
+  };
+  const ENHANCED_TRACK: EditorTrack = {
+    id: "art-enhance",
+    label: "AI Enhanced Audio (Sidon 48 kHz)",
+    src: "/api/jobs/run-2/artifacts/art-enhance/content",
+    peaksSrc: "/api/jobs/run-2/artifacts/art-enhance/peaks",
+    kind: "audio",
+    group: "AI enhancement",
+  };
+
+  it("lets users adjust per-track volume, select 2 stems, audition, and merge", async () => {
+    const onChangeTrackVolume = vi.fn();
+    const onAuditionMergeTracks = vi.fn();
+    const onMergeTracks = vi.fn(async () => undefined);
+
+    renderTimeline({
+      tracks: [SAMPLE_TRACK, DENOISED_TRACK, ENHANCED_TRACK],
+      muted: {
+        original: true,
+        "art-clean": false,
+        "art-enhance": false,
+      },
+      autoSolo: false,
+      selectedTrackId: "art-enhance",
+      trackVolumesDb: { "art-clean": -3, "art-enhance": 0 },
+      onChangeTrackVolume,
+      onAuditionMergeTracks,
+      onMergeTracks,
+    });
+    const user = userEvent.setup();
+
+    // Per-track volume slider updates volume without scrubbing, and reset returns to 0 dB.
+    const cleanVolSlider = screen.getByRole("slider", {
+      name: /^volume for denoised audio/i,
+    });
+    fireEvent.change(cleanVolSlider, { target: { value: "-6" } });
+    expect(onChangeTrackVolume).toHaveBeenCalledWith("art-clean", -6);
+    await user.click(
+      screen.getByRole("button", { name: /^reset volume for denoised audio/i }),
+    );
+    expect(onChangeTrackVolume).toHaveBeenCalledWith("art-clean", 0);
+
+    // Since 2 tracks are already unmuted, button offers "Merge open (2)".
+    const mergeTrigger = screen.getByRole("button", {
+      name: /merge open \(2\)/i,
+    });
+    await user.click(mergeTrigger);
+
+    expect(onAuditionMergeTracks).toHaveBeenCalledWith([
+      "art-clean",
+      "art-enhance",
+    ]);
+    expect(
+      screen.getByRole("region", { name: "Merge stems" }),
+    ).toBeInTheDocument();
+
+    const nameInput = screen.getByLabelText("Merged track name");
+    await user.type(nameInput, "Custom Vocal Blend");
+
+    await user.click(
+      screen.getByRole("button", { name: "Merge & add track" }),
+    );
+    expect(onMergeTracks).toHaveBeenCalledWith(
+      ["art-clean", "art-enhance"],
+      "Custom Vocal Blend",
+    );
+  });
+});

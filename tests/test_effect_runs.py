@@ -373,3 +373,71 @@ async def test_speaker_stem_transcription_keeps_its_speaker(app, client):
     async with app.state.sessionmaker() as session:
         job = await session.get(Job, child["id"])
         assert job.source_speaker == "SPEAKER_02"
+
+
+async def test_merged_track_attaches_downloads_chains_and_deletes(app, client):
+    created = await _draft_job(client)
+    parent = created["job"]
+
+    merged_bytes = make_wav(2)
+    merged_key = await upload(client, merged_bytes, filename="merged.wav")
+
+    # Reject bad/unowned upload keys.
+    bad = await client.post(
+        f"/api/jobs/{parent['id']}/merged",
+        json={"upload_key": "uploads/other-user/merged.wav", "label": "Bad"},
+    )
+    assert bad.status_code == 422
+
+    # Attaching a merged track costs 0 credits and persists on the parent project.
+    before_balance = (await client.get("/api/profile")).json()["profile"][
+        "credit_balance_minutes"
+    ]
+    attached = await client.post(
+        f"/api/jobs/{parent['id']}/merged",
+        json={
+            "upload_key": merged_key,
+            "label": "Merged: Denoised + AI Enhanced",
+            "format": "wav",
+        },
+    )
+    assert attached.status_code == 201, attached.text
+    artifact = attached.json()
+    assert artifact["kind"] == "merged_audio"
+    assert artifact["label"] == "Merged: Denoised + AI Enhanced"
+    assert artifact["format"] == "wav"
+    assert artifact["size_bytes"] == len(merged_bytes)
+
+    after_balance = (await client.get("/api/profile")).json()["profile"][
+        "credit_balance_minutes"
+    ]
+    assert after_balance == before_balance
+
+    # Parent job includes the merged stem, and its audio content is readable.
+    refreshed = (await client.get(f"/api/jobs/{parent['id']}")).json()
+    assert [a["id"] for a in refreshed["artifacts"]] == [artifact["id"]]
+
+    content = await client.get(artifact["content_url"])
+    assert content.status_code == 200
+    assert content.content == merged_bytes
+
+    # Effects can chain onto the merged stem via source_artifact_id.
+    chained = await client.post(
+        f"/api/jobs/{parent['id']}/effects",
+        json={
+            "effect": "transcribe",
+            "languages": ["en"],
+            "source_artifact_id": artifact["id"],
+        },
+    )
+    assert chained.status_code == 201, chained.text
+    assert chained.json()["source_artifact_id"] == artifact["id"]
+
+    # Deleting the merged stem removes it cleanly without deleting the project.
+    deleted = await client.delete(
+        f"/api/jobs/{parent['id']}/artifacts/{artifact['id']}"
+    )
+    assert deleted.status_code == 204
+    final_parent = (await client.get(f"/api/jobs/{parent['id']}")).json()
+    assert final_parent["artifacts"] == []
+

@@ -36,7 +36,7 @@ AUDIO_ARTIFACTS = {
 
 AUDIO_ARTIFACT_KINDS = {
     kind for entries in AUDIO_ARTIFACTS.values() for _, kind, _ in entries
-}
+} | {"merged_audio"}
 
 
 class PipelineRunner(Protocol):

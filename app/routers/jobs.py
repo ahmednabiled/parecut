@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
+from uuid import uuid4
 from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -24,12 +25,15 @@ from app.models import Job, JobArtifact, User
 from app.ratelimit import rate_limit
 from app.renderers import render_rough_cut_md
 from app.schemas import (
+    ArtifactRead,
     EffectCreate,
     JobCreate,
     JobRead,
     JobUpdate,
+    MergedTrackCreate,
     SpeakerRolesUpdate,
     TranscriptUpdate,
+    to_artifact_read,
     to_job_read,
 )
 from app.services.jobs import (
@@ -792,6 +796,60 @@ async def update_transcript(
         )
     ).all()
     return to_job_read(job, artifacts)
+
+
+@router.post(
+    "/{job_id}/merged",
+    response_model=ArtifactRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_merged_track(
+    job_id: str,
+    payload: MergedTrackCreate,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    storage: ObjectStorage = Depends(get_storage),
+) -> ArtifactRead:
+    job = await load_job(session, user, job_id)
+    if job.parent_job_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Merged tracks can only be added to a parent project",
+        )
+
+    expected_prefix = f"uploads/{user.id}/"
+    key_path = Path(payload.upload_key)
+    if (
+        not payload.upload_key.startswith(expected_prefix)
+        or key_path.is_absolute()
+        or ".." in key_path.parts
+        or not await storage.exists(payload.upload_key)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Merged audio upload not found",
+        )
+
+    dest_key = f"jobs/{job.id}/merged_{uuid4().hex[:8]}.{payload.format}"
+    await storage.copy(payload.upload_key, dest_key)
+    size_bytes = await storage.size(dest_key)
+    try:
+        await storage.delete(payload.upload_key)
+    except Exception:
+        pass
+
+    artifact = JobArtifact(
+        job_id=job.id,
+        kind="merged_audio",
+        label=payload.label,
+        format=payload.format,
+        r2_key=dest_key,
+        size_bytes=size_bytes,
+    )
+    session.add(artifact)
+    await session.commit()
+    await session.refresh(artifact)
+    return to_artifact_read(job.id, artifact)
 
 
 @router.delete(

@@ -254,6 +254,7 @@ export const EFFECTS: EffectDefinition[] = [
 export const AUDIO_KINDS = new Set([
   "cleaned_audio",
   "enhanced_audio",
+  "merged_audio",
   "stem_music",
   "stem_dialogue",
   "stem_speaker",
