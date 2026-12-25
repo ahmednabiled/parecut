@@ -1,6 +1,13 @@
 import asyncio
 import logging
+import mimetypes
 from contextlib import asynccontextmanager
+
+# Ensure modern web/media MIME types are registered on slim container images.
+mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("video/mp4", ".mp4")
+mimetypes.add_type("image/svg+xml", ".svg")
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
@@ -47,7 +54,14 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
-        is_asset = scope.get("path", "").startswith("/assets/")
+        path = scope.get("path", "")
+        is_hashed_asset = path.startswith("/assets/")
+        is_static_media = (
+            path.startswith("/brand/")
+            or path.startswith("/media/")
+            or path == "/favicon.png"
+        )
+        is_public_config = path == "/api/auth/config"
 
         async def send_with_headers(message) -> None:
             if message["type"] == "http.response.start":
@@ -56,27 +70,86 @@ class SecurityHeadersMiddleware:
                 for name, value in self._headers:
                     if name not in existing:
                         raw_headers.append((name, value))
-                if is_asset and b"cache-control" not in existing:
-                    raw_headers.append(
-                        (b"cache-control", b"public, max-age=31536000, immutable")
-                    )
+                if b"cache-control" not in existing:
+                    if is_hashed_asset:
+                        raw_headers.append(
+                            (b"cache-control", b"public, max-age=31536000, immutable")
+                        )
+                    elif is_static_media:
+                        raw_headers.append(
+                            (
+                                b"cache-control",
+                                b"public, max-age=604800, stale-while-revalidate=86400",
+                            )
+                        )
+                    elif is_public_config:
+                        raw_headers.append(
+                            (
+                                b"cache-control",
+                                b"public, max-age=300, stale-while-revalidate=60",
+                            )
+                        )
+                    elif not path.startswith("/api/"):
+                        content_type = next(
+                            (v for k, v in raw_headers if k.lower() == b"content-type"),
+                            b"",
+                        )
+                        if content_type.startswith(b"text/html"):
+                            raw_headers.append(
+                                (
+                                    b"cache-control",
+                                    b"public, max-age=60, stale-while-revalidate=300",
+                                )
+                            )
                 message = {**message, "headers": raw_headers}
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
 
 
+_GZIP_SKIP_EXTENSIONS = (
+    ".webp",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".mp4",
+    ".mp3",
+    ".m4a",
+    ".aac",
+    ".ogg",
+    ".flac",
+    ".woff2",
+    ".woff",
+    ".zip",
+)
+
+
 class SafeGZipMiddleware:
-    """Compress buffered HTTP responses while bypassing SSE streams."""
+    """Compress buffered HTTP responses while bypassing SSE and binary media streams."""
 
     def __init__(self, app, *, minimum_size: int = 1000) -> None:
         self.app = app
         self._gzip = GZipMiddleware(app, minimum_size=minimum_size)
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or scope.get("path", "").endswith("/events"):
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        path = scope.get("path", "")
+        lower_path = path.lower()
+        if (
+            lower_path.endswith("/events")
+            or lower_path.endswith("/source")
+            or lower_path.endswith(_GZIP_SKIP_EXTENSIONS)
+        ):
+            await self.app(scope, receive, send)
+            return
+        # Never buffer or gzip HTTP Range requests (audio/video seeking & playback).
+        for header_name, _ in scope.get("headers", ()):
+            if header_name.lower() == b"range":
+                await self.app(scope, receive, send)
+                return
         await self._gzip(scope, receive, send)
 
 

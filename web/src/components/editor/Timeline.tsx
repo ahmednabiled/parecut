@@ -39,7 +39,10 @@ interface TimelineProps {
   onSeek: (time: number) => void;
   isPlaying: boolean;
   onTogglePlay: () => void;
-  levels: { left: number; right: number };
+  levels?: { left: number; right: number };
+  subscribeLevels?: (
+    listener: (levels: { left: number; right: number }) => void,
+  ) => () => void;
   processing: ProcessingRun[];
   studioParamsByTrack?: Record<string, RealtimeStudioParams>;
   onMergeTracks?: (trackIds: string[], label: string) => Promise<void>;
@@ -671,36 +674,66 @@ const HorizontalScrollbar = memo(function HorizontalScrollbar({
 });
 
 const OutputMeter = memo(function OutputMeter({
-  left,
-  right,
+  left = 0,
+  right = 0,
+  subscribeLevels,
 }: {
-  left: number;
-  right: number;
+  left?: number;
+  right?: number;
+  subscribeLevels?: (
+    listener: (levels: { left: number; right: number }) => void,
+  ) => () => void;
 }) {
+  const leftBarRef = useRef<HTMLDivElement | null>(null);
+  const rightBarRef = useRef<HTMLDivElement | null>(null);
+  const dbRef = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    const paint = (nextLeft: number, nextRight: number) => {
+      if (leftBarRef.current) {
+        leftBarRef.current.style.transform = `scaleY(${Math.max(0.03, Math.min(1, nextLeft))})`;
+      }
+      if (rightBarRef.current) {
+        rightBarRef.current.style.transform = `scaleY(${Math.max(0.03, Math.min(1, nextRight))})`;
+      }
+      if (dbRef.current) {
+        dbRef.current.textContent = `${meterDb(Math.max(nextLeft, nextRight))} dB`;
+      }
+    };
+    paint(left, right);
+    if (!subscribeLevels) return;
+    return subscribeLevels((next) => paint(next.left, next.right));
+  }, [left, right, subscribeLevels]);
+
   return (
     <div className="flex w-14 shrink-0 flex-col items-center gap-2 border-l border-outline-variant pl-3">
       <span className="text-[10px] uppercase tracking-[0.08em] text-on-surface-variant">
         Out
       </span>
       <div className="flex min-h-0 flex-1 items-end justify-center gap-1.5 py-1">
-        {[left, right].map((level, index) => (
+        <div className="flex h-full w-3 items-end overflow-hidden rounded-sm bg-surface-container-highest">
           <div
-            key={index}
-            className="flex h-full w-3 items-end overflow-hidden rounded-sm bg-surface-container-highest"
-          >
-            <div
-              className="h-full w-full origin-bottom rounded-sm bg-primary will-change-transform"
-              style={{
-                transform: `scaleY(${Math.max(0.03, Math.min(1, level))})`,
-              }}
-            />
-          </div>
-        ))}
+            ref={leftBarRef}
+            className="h-full w-full origin-bottom rounded-sm bg-primary will-change-transform"
+            style={{
+              transform: `scaleY(${Math.max(0.03, Math.min(1, left))})`,
+            }}
+          />
+        </div>
+        <div className="flex h-full w-3 items-end overflow-hidden rounded-sm bg-surface-container-highest">
+          <div
+            ref={rightBarRef}
+            className="h-full w-full origin-bottom rounded-sm bg-primary will-change-transform"
+            style={{
+              transform: `scaleY(${Math.max(0.03, Math.min(1, right))})`,
+            }}
+          />
+        </div>
       </div>
       <span className="font-mono text-[10px] text-on-surface-variant">
         L R
       </span>
-      <span className="font-mono text-[10px] text-on-surface">
+      <span ref={dbRef} className="font-mono text-[10px] text-on-surface">
         {meterDb(Math.max(left, right))} dB
       </span>
     </div>
@@ -724,6 +757,7 @@ function Timeline({
   isPlaying,
   onTogglePlay,
   levels,
+  subscribeLevels,
   processing,
   studioParamsByTrack,
   onMergeTracks,
@@ -1653,7 +1687,11 @@ function Timeline({
           ) : null}
         </div>
 
-        <OutputMeter left={levels.left} right={levels.right} />
+        <OutputMeter
+          left={levels?.left ?? 0}
+          right={levels?.right ?? 0}
+          subscribeLevels={subscribeLevels}
+        />
       </div>
     </section>
   );

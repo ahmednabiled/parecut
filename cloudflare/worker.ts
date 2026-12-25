@@ -169,7 +169,7 @@ export class ParecutContainer extends DurableObject<Env> {
     await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
 
     const port = container.getTcpPort(PORT);
-    for (let attempt = 0; attempt < 150; attempt++) {
+    for (let attempt = 0; attempt < 350; attempt++) {
       try {
         const response = await port.fetch("http://container/api/health", {
           signal: AbortSignal.timeout(1500),
@@ -179,7 +179,7 @@ export class ParecutContainer extends DurableObject<Env> {
       } catch {
         // Container is still running alembic migrations / booting uvicorn.
       }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
     throw new Error("Parecut container did not become ready on port 8000");
   }
@@ -200,8 +200,50 @@ export class ParecutContainer extends DurableObject<Env> {
   }
 }
 
+function isEdgeCacheableRequest(request: Request, url: URL): boolean {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return false;
+  }
+  // Never cache Range/partial requests or authenticated API traffic at the edge.
+  if (request.headers.has("range")) {
+    return false;
+  }
+  const path = url.pathname;
+  if (
+    path.startsWith("/assets/") ||
+    path.startsWith("/brand/") ||
+    path === "/favicon.png" ||
+    path === "/api/auth/config" ||
+    (path.startsWith("/media/") && !path.endsWith(".mp4"))
+  ) {
+    return true;
+  }
+  // Public SPA shell HTML routes are identical for all users; auth is client-side.
+  if (!path.startsWith("/api/") && !path.startsWith("/media/")) {
+    return true;
+  }
+  return false;
+}
+
+function edgeCacheTtlSeconds(pathname: string): number {
+  if (pathname.startsWith("/assets/")) return 31_536_000;
+  if (
+    pathname.startsWith("/brand/") ||
+    pathname.startsWith("/media/") ||
+    pathname === "/favicon.png"
+  ) {
+    return 604_800;
+  }
+  if (pathname === "/api/auth/config") return 300;
+  return 300;
+}
+
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: Env,
+    ctx: ExecutionContext,
+  ): Promise<Response> {
     const url = new URL(request.url);
     if (url.hostname === "www.parecut.com") {
       url.hostname = "parecut.com";
@@ -209,8 +251,79 @@ export default {
     }
 
     const versionTag = env.CF_VERSION_METADATA?.id ?? "v1";
+    const cacheable = isEdgeCacheableRequest(request, url);
+    let cacheKey: Request | null = null;
+    const edgeCache =
+      cacheable && typeof caches !== "undefined" ? caches.default : null;
+
+    if (edgeCache) {
+      const keyedUrl = new URL(url.toString());
+      // Collapse all SPA shell routes onto a single edge cache entry per deploy version.
+      const isStaticOrApi =
+        url.pathname.startsWith("/assets/") ||
+        url.pathname.startsWith("/brand/") ||
+        url.pathname.startsWith("/media/") ||
+        url.pathname === "/api/auth/config" ||
+        url.pathname.includes(".");
+      if (!isStaticOrApi) {
+        keyedUrl.pathname = "/__spa_index__";
+        keyedUrl.search = "";
+      }
+      const acceptEncoding = (request.headers.get("accept-encoding") || "").toLowerCase();
+      keyedUrl.searchParams.set("__v", versionTag);
+      keyedUrl.searchParams.set("__e", acceptEncoding.includes("gzip") ? "gz" : "raw");
+      cacheKey = new Request(keyedUrl.toString(), { method: "GET" });
+
+      try {
+        const cached = await edgeCache.match(cacheKey);
+        if (cached) {
+          const hitHeaders = new Headers(cached.headers);
+          hitHeaders.set("x-parecut-cache", "HIT");
+          if (request.method === "HEAD") {
+            return new Response(null, {
+              status: cached.status,
+              statusText: cached.statusText,
+              headers: hitHeaders,
+            });
+          }
+          return new Response(cached.body, {
+            status: cached.status,
+            statusText: cached.statusText,
+            headers: hitHeaders,
+          });
+        }
+      } catch {
+        // Fall through to origin container if edge cache lookup fails.
+      }
+    }
+
     const id = env.PARECUT_CONTAINER.idFromName(`parecut-prod-${versionTag}`);
     const stub = env.PARECUT_CONTAINER.get(id);
-    return stub.fetch(request);
+    const response = await stub.fetch(request);
+
+    if (
+      edgeCache &&
+      cacheKey &&
+      request.method === "GET" &&
+      response.status === 200 &&
+      !response.headers.has("set-cookie")
+    ) {
+      const ttl = edgeCacheTtlSeconds(url.pathname);
+      const cacheHeaders = new Headers(response.headers);
+      if (!cacheHeaders.has("cache-control")) {
+        cacheHeaders.set("cache-control", `public, max-age=${ttl}`);
+      }
+      cacheHeaders.delete("vary");
+      const toCache = new Response(response.clone().body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: cacheHeaders,
+      });
+      ctx.waitUntil(
+        edgeCache.put(cacheKey, toCache).catch(() => undefined),
+      );
+    }
+
+    return response;
   },
 };

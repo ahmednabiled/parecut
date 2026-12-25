@@ -47,13 +47,15 @@ function formatLedgerReason(reason: string): string {
   return REASON_LABELS[reason] ?? reason;
 }
 
+const DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 function formatDate(value: string): string {
-  return new Date(value).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return DATE_FORMATTER.format(new Date(value));
 }
 
 export default function Billing() {

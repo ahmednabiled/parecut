@@ -18,6 +18,10 @@ export default function LaunchFilm() {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(30);
   const [ambientReady, setAmbientReady] = useState(false);
+  const [shouldLoadVideo, setShouldLoadVideo] = useState(
+    () => typeof IntersectionObserver === "undefined",
+  );
+  const userPausedRef = useRef(false);
 
   const drawAmbientFrame = useCallback(() => {
     if (import.meta.env.MODE === "test") return;
@@ -34,16 +38,62 @@ export default function LaunchFilm() {
     }
   }, []);
 
+  // Defer downloading and playing the 7 MB launch video until it nears the viewport,
+  // and pause automatically when scrolled far out of view.
   useEffect(() => {
     if (import.meta.env.MODE === "test") return;
+    const container = containerRef.current;
     const video = videoRef.current;
-    if (!video) return;
+    if (!container || !video) return;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const tryAutoplay = () => {
+      if (reducedMotion || userPausedRef.current) return;
+      video.muted = true;
+      const promise = video.play();
+      if (promise && typeof promise.catch === "function") {
+        promise.catch(() => {
+          setIsPlaying(false);
+        });
+      }
+    };
+
+    if (typeof IntersectionObserver === "undefined") {
+      tryAutoplay();
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const isNear = entries[0]?.isIntersecting ?? false;
+        visibleRef.current = isNear;
+        if (isNear) {
+          setShouldLoadVideo(true);
+          if (video.getAttribute("src")) {
+            tryAutoplay();
+          }
+        } else if (!video.paused) {
+          video.pause();
+        }
+      },
+      { rootMargin: "200px 0px" },
+    );
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (import.meta.env.MODE === "test" || !shouldLoadVideo) return;
+    const video = videoRef.current;
+    if (!video || userPausedRef.current) return;
     const reducedMotion =
       typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reducedMotion) return;
-
     video.muted = true;
     const promise = video.play();
     if (promise && typeof promise.catch === "function") {
@@ -51,7 +101,7 @@ export default function LaunchFilm() {
         setIsPlaying(false);
       });
     }
-  }, []);
+  }, [shouldLoadVideo]);
 
   // Sample live video frames at ~10fps into a blurred low-res backdrop canvas (YouTube Ambient Mode)
   useEffect(() => {
@@ -139,9 +189,12 @@ export default function LaunchFilm() {
   function togglePlay() {
     const video = videoRef.current;
     if (!video) return;
+    setShouldLoadVideo(true);
     if (video.paused) {
+      userPausedRef.current = false;
       void video.play().catch(() => undefined);
     } else {
+      userPausedRef.current = true;
       video.pause();
     }
   }
@@ -209,12 +262,12 @@ export default function LaunchFilm() {
           <div className="group relative aspect-video w-full bg-surface-container-lowest">
             <video
               ref={videoRef}
-              src="/media/launch.mp4"
+              src={shouldLoadVideo ? "/media/launch.mp4" : undefined}
               poster="/media/launch-poster.webp"
               playsInline
               loop
               muted={isMuted}
-              preload="metadata"
+              preload={shouldLoadVideo ? "metadata" : "none"}
               onClick={togglePlay}
               onPlay={() => {
                 setIsPlaying(true);
