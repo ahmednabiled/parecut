@@ -37,7 +37,7 @@ import {
   RUNNING_STATUSES,
 } from "../lib/effects";
 import { formatDuration } from "../lib/format";
-import type { RealtimeStudioParams } from "../lib/studioDsp";
+import { renderMixWav, type RealtimeStudioParams } from "../lib/studioDsp";
 
 interface Shortfall {
   required: number;
@@ -124,8 +124,13 @@ function buildTracks(project: Job | null, effects: Job[]): EditorTrack[] {
     },
   ];
 
+  const mergedArtifacts: Artifact[] = [];
   for (const artifact of project.artifacts) {
     if (!AUDIO_KINDS.has(artifact.kind)) continue;
+    if (artifact.kind === "merged_audio") {
+      mergedArtifacts.push(artifact);
+      continue;
+    }
     tracks.push({
       id: artifact.id,
       label: artifact.label,
@@ -151,6 +156,18 @@ function buildTracks(project: Job | null, effects: Job[]): EditorTrack[] {
         artifact,
       });
     }
+  }
+
+  for (const artifact of mergedArtifacts) {
+    tracks.push({
+      id: artifact.id,
+      label: artifact.label,
+      src: artifact.content_url,
+      peaksSrc: artifact.peaks_url,
+      kind: "audio",
+      group: "Merged stems",
+      artifact,
+    });
   }
 
   return tracks;
@@ -286,6 +303,31 @@ function readStoredStudioMap(
   }
 }
 
+function readStoredVolumesMap(
+  storageKey: string | null,
+): Record<string, number> {
+  if (!storageKey) return {};
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: Record<string, number> = {};
+    for (const [trackId, value] of Object.entries(
+      parsed as Record<string, unknown>,
+    )) {
+      if (typeof value === "number" && Number.isFinite(value)) {
+        result[trackId] = clamp(value, -24, 12);
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
 export default function JobEditor() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -319,6 +361,41 @@ export default function JobEditor() {
         : readStoredStudioMap(studioStorageKey),
     [studioState, studioStorageKey],
   );
+  const volumeStorageKey = id ? `parecut-track-volumes:${id}` : null;
+  const [volumeState, setVolumeState] = useState<{
+    key: string | null;
+    byTrack: Record<string, number>;
+  } | null>(null);
+  const trackVolumesDb = useMemo(
+    () =>
+      volumeState && volumeState.key === volumeStorageKey
+        ? volumeState.byTrack
+        : readStoredVolumesMap(volumeStorageKey),
+    [volumeState, volumeStorageKey],
+  );
+  const handleChangeTrackVolume = useCallback(
+    (trackId: string, volumeDb: number) => {
+      const clamped = clamp(volumeDb, -24, 12);
+      const updated = {
+        ...trackVolumesDb,
+        [trackId]: clamped,
+      };
+      if (volumeStorageKey) {
+        try {
+          window.localStorage.setItem(
+            volumeStorageKey,
+            JSON.stringify(updated),
+          );
+        } catch {
+          // Persistence is best effort.
+        }
+      }
+      setVolumeState({ key: volumeStorageKey, byTrack: updated });
+    },
+    [trackVolumesDb, volumeStorageKey],
+  );
+  const [merging, setMerging] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [shortfall, setShortfall] = useState<Shortfall | null>(null);
@@ -494,14 +571,16 @@ export default function JobEditor() {
           label: track.label,
           src: track.src,
           params: studioParamsByTrack[track.id] ?? DEFAULT_STUDIO_PARAMS,
+          volumeDb: trackVolumesDb[track.id] ?? 0,
         })),
-    [tracks, mutedTracks, studioParamsByTrack],
+    [tracks, mutedTracks, studioParamsByTrack, trackVolumesDb],
   );
   const audio = useTimelineAudio(
     tracks,
     mutedTracks,
     duration > 0 ? duration : 3600,
     studioParamsByTrack,
+    trackVolumesDb,
   );
 
   const applyMutation = useMutation({
@@ -718,6 +797,108 @@ export default function JobEditor() {
       return next;
     });
   }, [activeTrackId, soloTrack]);
+
+  const handleAuditionMergeTracks = useCallback(
+    (trackIds: string[]) => {
+      const selectedSet = new Set(trackIds);
+      if (autoSolo) {
+        setAutoSolo(false);
+        try {
+          window.localStorage.setItem("parecut-editor-auto-solo", "false");
+        } catch {
+          // Persistence is best effort.
+        }
+      }
+      setMuted(
+        Object.fromEntries(
+          tracks.map((track) => [track.id, !selectedSet.has(track.id)]),
+        ) as Record<string, boolean>,
+      );
+    },
+    [autoSolo, tracks],
+  );
+
+  const handleMergeTracks = useCallback(
+    async (trackIds: string[], label: string) => {
+      if (!id) return;
+      const chosen = tracks.filter((track) => trackIds.includes(track.id));
+      if (chosen.length < 2) {
+        throw new Error("Select at least 2 tracks to merge.");
+      }
+
+      setMerging(true);
+      setMergeError(null);
+      try {
+        const blob = await renderMixWav(
+          chosen.map((track) => ({
+            src: track.src,
+            params: studioParamsByTrack[track.id] ?? DEFAULT_STUDIO_PARAMS,
+            volumeDb: trackVolumesDb[track.id] ?? 0,
+          })),
+        );
+
+        const presign = await apiFetch<{
+          upload_url: string;
+          upload_key: string;
+        }>("/api/uploads", {
+          method: "POST",
+          body: JSON.stringify({
+            filename: "merged.wav",
+            size_bytes: blob.size,
+            content_type: "audio/wav",
+          }),
+        });
+
+        const sameOrigin =
+          presign.upload_url.startsWith("/") ||
+          presign.upload_url.startsWith(window.location.origin);
+        const putRes = await fetch(presign.upload_url, {
+          method: "PUT",
+          headers: { "Content-Type": "audio/wav" },
+          credentials: sameOrigin ? "include" : "omit",
+          body: blob,
+        });
+        if (!putRes.ok) {
+          throw new Error(`Failed to upload merged stem (${putRes.status}).`);
+        }
+
+        const created = await apiFetch<Artifact>(`/api/jobs/${id}/merged`, {
+          method: "POST",
+          body: JSON.stringify({
+            upload_key: presign.upload_key,
+            label,
+            format: "wav",
+          }),
+        });
+
+        queryClient.setQueryData<Job>(["job", id], (current) =>
+          current
+            ? {
+                ...current,
+                artifacts: [...current.artifacts, created],
+              }
+            : current,
+        );
+        void queryClient.invalidateQueries({ queryKey: ["job", id] });
+
+        setSelectedTrackId(created.id);
+        setMuted({
+          ...Object.fromEntries(tracks.map((track) => [track.id, true])),
+          [created.id]: false,
+        });
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Could not merge selected tracks.";
+        setMergeError(message);
+        throw error;
+      } finally {
+        setMerging(false);
+      }
+    },
+    [id, queryClient, studioParamsByTrack, trackVolumesDb, tracks],
+  );
 
   const { toggle: togglePlay } = audio;
 
@@ -1137,6 +1318,12 @@ export default function JobEditor() {
             levels={audio.levels}
             processing={processing}
             studioParamsByTrack={studioParamsByTrack}
+            trackVolumesDb={trackVolumesDb}
+            onChangeTrackVolume={handleChangeTrackVolume}
+            onMergeTracks={handleMergeTracks}
+            onAuditionMergeTracks={handleAuditionMergeTracks}
+            merging={merging}
+            mergeError={mergeError}
           />
         </div>
 

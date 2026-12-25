@@ -388,16 +388,26 @@ describe("renderMixWav", () => {
 
     try {
       const blob = await renderMixWav([
-        { src: "/track-a.wav", params: { ...ACTIVE_PARAMS, enabled: true, gain_db: -6 } },
-        { src: "/track-b.wav", params: { ...ACTIVE_PARAMS, enabled: true, gain_db: 3 } },
+        {
+          src: "/track-a.wav",
+          params: { ...ACTIVE_PARAMS, enabled: true, gain_db: -6 },
+          volumeDb: -3,
+        },
+        {
+          src: "/track-b.wav",
+          params: { ...ACTIVE_PARAMS, enabled: true, gain_db: 3 },
+          volumeDb: 0,
+        },
       ]);
       expect(blob.type).toBe("audio/wav");
       expect(createdOffline).toHaveLength(1);
       const offline = createdOffline[0];
       expect(offline.sources).toHaveLength(2);
-      expect(offline.gainNodes).toHaveLength(2);
+      // Track A has its Studio gain node (-6 dB) plus its mixer fader (-3 dB); Track B has Studio gain (+3 dB).
+      expect(offline.gainNodes).toHaveLength(3);
       expect(offline.gainNodes[0].gain.value).toBeCloseTo(dbToGain(-6), 5);
-      expect(offline.gainNodes[1].gain.value).toBeCloseTo(dbToGain(3), 5);
+      expect(offline.gainNodes[1].gain.value).toBeCloseTo(dbToGain(-3), 5);
+      expect(offline.gainNodes[2].gain.value).toBeCloseTo(dbToGain(3), 5);
       // 1 master safety limiter (-0.5 dB) + 2 tracks * 2 compressors (comp + limiter) = 5
       expect(offline.compressors).toHaveLength(5);
       expect(offline.compressors[0].threshold.value).toBe(-0.5);

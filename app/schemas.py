@@ -213,6 +213,20 @@ class TranscriptUpdate(BaseModel):
     edits: list[TranscriptCueEdit] = Field(min_length=1, max_length=500)
 
 
+class MergedTrackCreate(BaseModel):
+    upload_key: str = Field(min_length=1, max_length=512)
+    label: str = Field(default="Merged Audio", min_length=1, max_length=120)
+    format: AudioFormat = "wav"
+
+    @field_validator("label")
+    @classmethod
+    def _non_blank_label(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("label must not be blank")
+        return stripped
+
+
 class ProfileUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=120)
     default_fps: str | None = Field(default=None, pattern=r"^(24|25|29\.97|30|50|60)$")
@@ -290,6 +304,19 @@ def _extract_job_warnings(stage_states: dict | None) -> list[dict[str, object]]:
     return warnings
 
 
+def to_artifact_read(job_id: str, artifact) -> ArtifactRead:
+    return ArtifactRead(
+        id=artifact.id,
+        kind=artifact.kind,
+        label=artifact.label,
+        format=artifact.format,
+        size_bytes=artifact.size_bytes,
+        download_url=f"/api/jobs/{job_id}/artifacts/{artifact.id}/download",
+        content_url=f"/api/jobs/{job_id}/artifacts/{artifact.id}/content",
+        peaks_url=f"/api/jobs/{job_id}/artifacts/{artifact.id}/peaks",
+    )
+
+
 def to_job_read(job, artifacts=()) -> JobRead:
     return JobRead(
         id=job.id,
@@ -311,17 +338,5 @@ def to_job_read(job, artifacts=()) -> JobRead:
         created_at=job.created_at,
         started_at=job.started_at,
         completed_at=job.completed_at,
-        artifacts=[
-            ArtifactRead(
-                id=artifact.id,
-                kind=artifact.kind,
-                label=artifact.label,
-                format=artifact.format,
-                size_bytes=artifact.size_bytes,
-                download_url=f"/api/jobs/{job.id}/artifacts/{artifact.id}/download",
-                content_url=f"/api/jobs/{job.id}/artifacts/{artifact.id}/content",
-                peaks_url=f"/api/jobs/{job.id}/artifacts/{artifact.id}/peaks",
-            )
-            for artifact in artifacts
-        ],
+        artifacts=[to_artifact_read(job.id, artifact) for artifact in artifacts],
     )
