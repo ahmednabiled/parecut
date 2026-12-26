@@ -160,7 +160,7 @@ export class ParecutContainer extends DurableObject<Env> {
     if (!container.running) {
       container.start({
         image: container.images.base,
-        instance: "basic",
+        instance: "standard-1",
         enableInternet: true,
         env: collectContainerEnv(this.env),
       });

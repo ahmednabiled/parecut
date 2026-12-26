@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
+from weakref import WeakKeyDictionary
 
 import boto3
 from botocore.config import Config
@@ -119,6 +120,21 @@ class _SignedTokens:
         if int(payload.get("e", 0)) < int(time.time()):
             raise InvalidToken("expired")
         return payload
+
+
+FFPROBE_MAX_CONCURRENCY = 4
+_FFPROBE_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    WeakKeyDictionary()
+)
+
+
+def _ffprobe_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _FFPROBE_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(FFPROBE_MAX_CONCURRENCY)
+        _FFPROBE_SEMAPHORES[loop] = sem
+    return sem
 
 
 def _ffprobe_metadata(source: str) -> AudioMetadata | None:
@@ -262,7 +278,8 @@ class LocalObjectStorage:
         path = self._path(key)
         if not path.is_file():
             return None
-        return await asyncio.to_thread(_ffprobe_metadata, str(path))
+        async with _ffprobe_semaphore():
+            return await asyncio.to_thread(_ffprobe_metadata, str(path))
 
     def signed_upload_url(self, key: str, ttl_seconds: int) -> str:
         token = self._tokens.sign(
@@ -471,7 +488,8 @@ class R2ObjectStorage:
 
     async def metadata(self, key: str) -> AudioMetadata | None:
         url = self.signed_download_url(key, Path(key).name, 300)
-        return await asyncio.to_thread(_ffprobe_metadata, url)
+        async with _ffprobe_semaphore():
+            return await asyncio.to_thread(_ffprobe_metadata, url)
 
     def signed_upload_url(self, key: str, ttl_seconds: int) -> str:
         # Upload directly to R2 via presigned PUT so large files (>100 MB)
