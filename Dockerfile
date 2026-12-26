@@ -13,9 +13,9 @@ ENV PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy \
     PARECUT_FRONTEND_DIST=/app/web/dist
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+COPY --from=mwader/static-ffmpeg:7.1 /ffmpeg /usr/local/bin/ffmpeg
+COPY --from=mwader/static-ffmpeg:7.1 /ffprobe /usr/local/bin/ffprobe
+RUN ln -sf /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
