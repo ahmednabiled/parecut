@@ -53,6 +53,18 @@ describe("Landing", () => {
     expect(
       screen.getByText(/align english\/arabic speech/i),
     ).toBeInTheDocument();
+
+    expect(
+      screen.getByRole("heading", {
+        name: /drive parecut straight from your ai agent/i,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("parecut_upload_project")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: /mcp config/i }));
+    expect(screen.getByText(/"parecut-mcp"/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /read mcp guide/i }),
+    ).toHaveAttribute("href", "/mcp");
   });
 
   it("shows Open dashboard when the user is signed in", async () => {

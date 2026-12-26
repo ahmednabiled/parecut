@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
 import type { ApiKeyCreated, ApiKeyRead } from "../api/types";
 
@@ -106,7 +107,13 @@ export default function ApiKeysPanel() {
             <code className="font-mono text-[12px] text-on-surface">
               ROUGH-CUT.md
             </code>
-            .
+            .{" "}
+            <Link
+              to="/mcp"
+              className="text-on-surface underline decoration-outline underline-offset-4 transition-colors duration-150 ease-standard hover:decoration-on-surface"
+            >
+              Read full MCP guide
+            </Link>
           </p>
         </div>
       </div>
