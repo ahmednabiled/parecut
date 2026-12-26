@@ -62,6 +62,7 @@ async def add_ledger_entry(
     job_id: str | None = None,
     gpu_seconds_internal: float | None = None,
 ) -> CreditLedger:
+    now = utcnow()
     entry = CreditLedger(
         user_id=profile.user_id,
         job_id=job_id,
@@ -69,13 +70,21 @@ async def add_ledger_entry(
         reason=reason,
         gpu_seconds_internal=gpu_seconds_internal,
     )
-    profile.credit_balance_minutes = (
-        Decimal(profile.credit_balance_minutes or 0) + delta
-    )
-    profile.updated_at = utcnow()
     session.add(entry)
-    session.add(profile)
-    await session.flush()
+    if delta != 0:
+        # Flush any newly inserted UserProfile before executing atomic SQL increment.
+        await session.flush()
+        await session.exec(
+            update(UserProfile)
+            .where(UserProfile.user_id == profile.user_id)
+            .values(
+                credit_balance_minutes=UserProfile.credit_balance_minutes + delta,
+                updated_at=now,
+            )
+        )
+        await session.refresh(profile)
+    else:
+        await session.flush()
     return entry
 
 

@@ -1,9 +1,11 @@
 import asyncio
 import json
 import logging
+import random
 import re
 from collections import Counter
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -14,7 +16,20 @@ logger = logging.getLogger(__name__)
 
 _CHUNK_SIZE = 30
 _MAX_CONCURRENCY = 4
-_RETRY_DELAYS = (1.0, 2.5)
+_GLOBAL_MAX_CONCURRENCY = 12
+_RETRY_DELAYS = (1.0, 2.5, 5.0)
+_GLOBAL_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    WeakKeyDictionary()
+)
+
+
+def _global_deepseek_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _GLOBAL_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(_GLOBAL_MAX_CONCURRENCY)
+        _GLOBAL_SEMAPHORES[loop] = sem
+    return sem
 _LOW_CONFIDENCE_DROP_THRESHOLD = 0.25
 _WINDOW_PAD_SECONDS = 0.12
 _WINDOW_MAX_SECONDS = 8.0
@@ -625,23 +640,31 @@ async def refine_transcript_with_deepseek(
         items[i : i + _CHUNK_SIZE] for i in range(0, len(items), _CHUNK_SIZE)
     ]
     semaphore = asyncio.Semaphore(_MAX_CONCURRENCY)
+    global_semaphore = _global_deepseek_semaphore()
     updates: dict[int, tuple[str, bool]] = {}
 
     owns_client = client is None
-    http = client or httpx.AsyncClient()
+    http = client or httpx.AsyncClient(
+        limits=httpx.Limits(
+            max_connections=32,
+            max_keepalive_connections=16,
+            keepalive_expiry=30.0,
+        )
+    )
     try:
         async def _run_one(chunk: list[dict[str, Any]]) -> dict[int, tuple[str, bool]]:
             async with semaphore:
                 last_exc: Exception | None = None
                 for attempt in range(len(_RETRY_DELAYS) + 1):
                     try:
-                        return await _refine_chunk(
-                            http,
-                            chunk,
-                            languages=selected_langs,
-                            arabic_dialect=arabic_dialect,
-                            settings=settings,
-                        )
+                        async with global_semaphore:
+                            return await _refine_chunk(
+                                http,
+                                chunk,
+                                languages=selected_langs,
+                                arabic_dialect=arabic_dialect,
+                                settings=settings,
+                            )
                     except (
                         httpx.HTTPError,
                         json.JSONDecodeError,
@@ -650,7 +673,19 @@ async def refine_transcript_with_deepseek(
                     ) as exc:
                         last_exc = exc
                         if attempt < len(_RETRY_DELAYS):
-                            await asyncio.sleep(_RETRY_DELAYS[attempt])
+                            delay = _RETRY_DELAYS[attempt]
+                            if (
+                                isinstance(exc, httpx.HTTPStatusError)
+                                and exc.response.status_code == 429
+                            ):
+                                retry_after = exc.response.headers.get("retry-after")
+                                try:
+                                    if retry_after is not None:
+                                        delay = max(delay, min(15.0, float(retry_after)))
+                                except ValueError:
+                                    pass
+                                delay *= random.uniform(1.0, 1.35)
+                            await asyncio.sleep(delay)
                             continue
                 logger.warning(
                     "DeepSeek transcript cleanup chunk failed after %d attempts; keeping raw WhisperX text: %s",

@@ -1,7 +1,9 @@
 import asyncio
 import json
 import logging
+import random
 import time
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
 
@@ -63,6 +65,11 @@ class HttpRunpodClient:
             base_url=base_url.rstrip("/") + "/",
             headers={"Authorization": f"Bearer {api_key}"},
             timeout=timeout,
+            limits=httpx.Limits(
+                max_connections=100,
+                max_keepalive_connections=40,
+                keepalive_expiry=30.0,
+            ),
             transport=transport,
         )
 
@@ -323,6 +330,17 @@ class RunpodPipelineRunner:
         deadline = time.monotonic() + self._settings.runpod_job_timeout_seconds
         consecutive_errors = 0
         max_transient_errors = 5
+        last_status: str | None = None
+        last_progress: tuple[tuple[str, int], ...] | None = None
+        base_interval = self._settings.runpod_poll_interval_seconds
+
+        def _sleep_delay(backoff_attempt: int = 0) -> float:
+            if base_interval <= 0.1:
+                return base_interval
+            delay = base_interval * (2**backoff_attempt)
+            delay = min(15.0, delay)
+            return delay * random.uniform(0.85, 1.15)
+
         while True:
             try:
                 status = await self._client.status(endpoint_id, runpod_job_id)
@@ -342,17 +360,26 @@ class RunpodPipelineRunner:
                     job_id,
                     exc,
                 )
-                await asyncio.sleep(self._settings.runpod_poll_interval_seconds)
+                await asyncio.sleep(_sleep_delay(consecutive_errors - 1))
                 continue
 
             state = str(status.get("status") or "")
             output = status.get("output")
 
             if state == "IN_QUEUE":
-                await self._set_status(job_id, "queued")
+                if last_status != "queued":
+                    await self._set_status(job_id, "queued")
+                    last_status = "queued"
             elif state == "IN_PROGRESS":
-                await self._set_status(job_id, "running")
-                await self._apply_progress(job_id, output)
+                if last_status != "running":
+                    await self._set_status(job_id, "running")
+                    last_status = "running"
+                updates = _progress_updates(output)
+                if updates:
+                    sig = tuple(sorted(updates))
+                    if sig != last_progress:
+                        await self._apply_progress(job_id, updates)
+                        last_progress = sig
             elif state == "COMPLETED":
                 await self._complete(
                     job_id,
@@ -375,7 +402,7 @@ class RunpodPipelineRunner:
                         await self._fail(session, job, "runpod_timeout")
                 return
 
-            await asyncio.sleep(self._settings.runpod_poll_interval_seconds)
+            await asyncio.sleep(_sleep_delay())
 
     async def _set_status(self, job_id: str, status: str) -> None:
         changed = False
@@ -395,8 +422,15 @@ class RunpodPipelineRunner:
                 job_id, JobEvent(type="job.status", job_id=job_id, message=status)
             )
 
-    async def _apply_progress(self, job_id: str, output: Any) -> None:
-        updates = _progress_updates(output)
+    async def _apply_progress(
+        self, job_id: str, output_or_updates: Any
+    ) -> None:
+        updates = (
+            output_or_updates
+            if isinstance(output_or_updates, list)
+            and all(isinstance(item, tuple) and len(item) == 2 for item in output_or_updates)
+            else _progress_updates(output_or_updates)
+        )
         if not updates:
             return
 
@@ -444,6 +478,108 @@ class RunpodPipelineRunner:
         *,
         gpu_seconds: float | None = None,
     ) -> None:
+        @dataclass(frozen=True)
+        class _JobSnapshot:
+            id: str
+            source_filename: str
+            duration_seconds: float | None
+            fps: str
+            sample_rate: int | None
+            speaker_roles: dict[str, str]
+
+        @dataclass(frozen=True)
+        class _ArtifactSpec:
+            key: str
+            kind: str
+            label: str
+            format: str
+            size_bytes: int
+
+        valid_roles = {"presenter", "feeder", "cohost"}
+        raw_roles = output.get("speaker_roles") if isinstance(output, dict) else None
+        normalized_roles: dict[str, str] | None = (
+            {
+                str(key): (value if value in valid_roles else "presenter")
+                for key, value in raw_roles.items()
+            }
+            if isinstance(raw_roles, dict)
+            else None
+        )
+
+        # Phase 1: short DB read to snapshot job + existing artifacts, then release the connection.
+        async with self._sessionmaker() as session:
+            job = await session.get(Job, job_id)
+            if job is None or job.status in {"completed", "failed"}:
+                return
+            existing_rows = list(
+                (
+                    await session.exec(
+                        select(JobArtifact).where(JobArtifact.job_id == job.id)
+                    )
+                ).all()
+            )
+            snapshot = _JobSnapshot(
+                id=job.id,
+                source_filename=job.source_filename,
+                duration_seconds=job.duration_seconds,
+                fps=job.fps,
+                sample_rate=job.sample_rate,
+                speaker_roles=dict(
+                    normalized_roles if normalized_roles is not None else (job.speaker_roles or {})
+                ),
+            )
+
+        # Build merged artifact list in memory (key -> _ArtifactSpec).
+        merged_artifacts: dict[str, _ArtifactSpec] = {
+            row.r2_key: _ArtifactSpec(
+                key=row.r2_key,
+                kind=row.kind,
+                label=row.label,
+                format=row.format,
+                size_bytes=row.size_bytes,
+            )
+            for row in existing_rows
+        }
+        incoming_specs: list[_ArtifactSpec] = []
+        raw_artifacts = output.get("artifacts") if isinstance(output, dict) else None
+        if isinstance(raw_artifacts, list):
+            for raw in raw_artifacts:
+                if not isinstance(raw, dict):
+                    continue
+                key = raw.get("key")
+                kind = raw.get("kind")
+                label = raw.get("label")
+                fmt = raw.get("format")
+                if not all(isinstance(value, str) and value for value in (key, kind, label, fmt)):
+                    continue
+                spec = _ArtifactSpec(
+                    key=key,
+                    kind=kind,
+                    label=label,
+                    format=fmt,
+                    size_bytes=int(raw.get("size_bytes") or 0),
+                )
+                merged_artifacts[key] = spec
+                incoming_specs.append(spec)
+
+        # Phase 2: run DeepSeek LLM refinement + R2 writes OUTSIDE any DB session/transaction
+        # so 10+ concurrent completing jobs never exhaust the Postgres connection pool.
+        transcribe_warnings: list[dict[str, Any]] = []
+        refined_sizes: dict[str, int] = {}
+        if config.transcribe:
+            transcribe_warnings, refined_sizes = await self._refine_transcript_off_db(
+                job_id=snapshot.id,
+                source_filename=snapshot.source_filename,
+                duration_seconds=snapshot.duration_seconds,
+                fps=snapshot.fps,
+                sample_rate=snapshot.sample_rate,
+                speaker_roles=snapshot.speaker_roles,
+                artifacts=list(merged_artifacts.values()),
+                config=config,
+                output=output,
+            )
+
+        # Phase 3: short DB write transaction to persist artifacts, warnings, status, and settlement.
         async with self._sessionmaker() as session:
             job = await session.get(Job, job_id)
             if job is None or job.status in {"completed", "failed"}:
@@ -491,55 +627,51 @@ class RunpodPipelineRunner:
                         }
                     )
                     states[stage] = state
+
+            if transcribe_warnings:
+                t_state = dict(states.get("transcribe") or {})
+                t_state["warnings"] = transcribe_warnings
+                states["transcribe"] = t_state
+
             job.stage_states = states
 
-            valid_roles = {"presenter", "feeder", "cohost"}
-            roles = output.get("speaker_roles") if isinstance(output, dict) else None
-            if isinstance(roles, dict):
-                job.speaker_roles = {
-                    str(key): (value if value in valid_roles else "presenter")
-                    for key, value in roles.items()
-                }
+            if normalized_roles is not None:
+                job.speaker_roles = normalized_roles
 
-            artifacts = output.get("artifacts") if isinstance(output, dict) else None
-            if isinstance(artifacts, list):
-                for raw in artifacts:
-                    if not isinstance(raw, dict):
-                        continue
-                    key = raw.get("key")
-                    kind = raw.get("kind")
-                    label = raw.get("label")
-                    fmt = raw.get("format")
-                    if not all(isinstance(value, str) and value for value in (key, kind, label, fmt)):
-                        continue
-                    existing = (
-                        await session.exec(
-                            select(JobArtifact).where(
-                                JobArtifact.job_id == job.id,
-                                JobArtifact.r2_key == key,
-                            )
-                        )
-                    ).first()
-                    if existing is None:
-                        session.add(
-                            JobArtifact(
-                                job_id=job.id,
-                                kind=kind,
-                                label=label,
-                                format=fmt,
-                                r2_key=key,
-                                size_bytes=int(raw.get("size_bytes") or 0),
-                            )
-                        )
-                    else:
-                        existing.kind = kind
-                        existing.label = label
-                        existing.format = fmt
-                        existing.size_bytes = int(raw.get("size_bytes") or 0)
-                        session.add(existing)
+            existing_by_key = {
+                row.r2_key: row
+                for row in (
+                    await session.exec(
+                        select(JobArtifact).where(JobArtifact.job_id == job.id)
+                    )
+                ).all()
+            }
+            for spec in incoming_specs:
+                final_size = refined_sizes.get(spec.key, spec.size_bytes)
+                existing = existing_by_key.get(spec.key)
+                if existing is None:
+                    created = JobArtifact(
+                        job_id=job.id,
+                        kind=spec.kind,
+                        label=spec.label,
+                        format=spec.format,
+                        r2_key=spec.key,
+                        size_bytes=final_size,
+                    )
+                    session.add(created)
+                    existing_by_key[spec.key] = created
+                else:
+                    existing.kind = spec.kind
+                    existing.label = spec.label
+                    existing.format = spec.format
+                    existing.size_bytes = final_size
+                    session.add(existing)
 
-            if config.transcribe:
-                await self._refine_transcript_artifacts(session, job, config, output)
+            for key, new_size in refined_sizes.items():
+                existing = existing_by_key.get(key)
+                if existing is not None and existing.size_bytes != new_size:
+                    existing.size_bytes = new_size
+                    session.add(existing)
 
             job.status = "completed"
             job.completed_at = utcnow()
@@ -570,22 +702,20 @@ class RunpodPipelineRunner:
             job_id, JobEvent(type="job.completed", job_id=job_id, message="completed")
         )
 
-    async def _refine_transcript_artifacts(
+    async def _refine_transcript_off_db(
         self,
-        session: AsyncSession,
-        job: Job,
+        *,
+        job_id: str,
+        source_filename: str,
+        duration_seconds: float | None,
+        fps: str,
+        sample_rate: int | None,
+        speaker_roles: dict[str, str],
+        artifacts: list[Any],
         config: PipelineConfig,
         output: dict,
-    ) -> None:
+    ) -> tuple[list[dict[str, Any]], dict[str, int]]:
         try:
-            await session.flush()
-            artifacts = list(
-                (
-                    await session.exec(
-                        select(JobArtifact).where(JobArtifact.job_id == job.id)
-                    )
-                ).all()
-            )
             canonical = next(
                 (
                     a
@@ -595,9 +725,9 @@ class RunpodPipelineRunner:
                 None,
             )
             if canonical is None:
-                return
+                return [], {}
 
-            raw_bytes = await self._storage.get(canonical.r2_key)
+            raw_bytes = await self._storage.get(canonical.key)
             original = Transcript.model_validate_json(raw_bytes)
 
             language_passes = (
@@ -613,7 +743,7 @@ class RunpodPipelineRunner:
             )
             if isinstance(worker_diag, dict):
                 logger.info(
-                    "job %s worker transcription_diagnostics=%s", job.id, worker_diag
+                    "job %s worker transcription_diagnostics=%s", job_id, worker_diag
                 )
 
             llm_diag: dict[str, Any] = {}
@@ -630,24 +760,18 @@ class RunpodPipelineRunner:
 
             warnings = compute_uncovered_speech_warnings(speech_regions, refined)
             if warnings:
-                states = dict(job.stage_states or {})
-                t_state = dict(states.get("transcribe") or {})
-                t_state["warnings"] = warnings
-                states["transcribe"] = t_state
-                job.stage_states = states
-                session.add(job)
                 logger.warning(
-                    "job %s transcription coverage warnings=%s", job.id, warnings
+                    "job %s transcription coverage warnings=%s", job_id, warnings
                 )
 
             if refined.model_dump() == original.model_dump():
-                return
+                return warnings, {}
 
             roles: dict[str, SpeakerRole] = {
                 str(k): (
                     v if v in ("presenter", "feeder", "cohost") else "presenter"
                 )
-                for k, v in (job.speaker_roles or {}).items()
+                for k, v in (speaker_roles or {}).items()
             }
             for speaker in refined.speakers:
                 roles.setdefault(speaker, "presenter")
@@ -660,10 +784,10 @@ class RunpodPipelineRunner:
                 (seg.end for seg in refined.segments), default=0.0
             )
             meta = RoughCutMeta(
-                source_filename=job.source_filename,
-                duration_seconds=job.duration_seconds or transcript_end,
-                fps=job.fps,
-                sample_rate=job.sample_rate,
+                source_filename=source_filename,
+                duration_seconds=duration_seconds or transcript_end,
+                fps=fps,
+                sample_rate=sample_rate,
                 estimated_duration_seconds=kept_duration,
             )
 
@@ -673,32 +797,42 @@ class RunpodPipelineRunner:
                 "srt": "application/x-subrip",
                 "vtt": "text/vtt",
             }
+            uploads: list[tuple[str, bytes, str]] = []
             for artifact in artifacts:
                 content: str | None = None
                 if artifact.kind == "transcript_before" and artifact.format in mime_map:
                     content = render_transcript(
-                        refined, [], {}, job.fps, variant="before", fmt=artifact.format
+                        refined, [], {}, fps, variant="before", fmt=artifact.format
                     )
                 elif artifact.kind == "transcript_after" and artifact.format in mime_map:
                     content = render_transcript(
-                        refined, plan, roles, job.fps, variant="after", fmt=artifact.format
+                        refined, plan, roles, fps, variant="after", fmt=artifact.format
                     )
                 elif artifact.kind == "rough_cut_md":
                     content = render_rough_cut_md(meta, refined)
                 if content is None:
                     continue
-                encoded = content.encode("utf-8")
-                await self._storage.put(
-                    artifact.r2_key,
-                    encoded,
-                    mime_map.get(artifact.format, "text/plain"),
+                uploads.append(
+                    (
+                        artifact.key,
+                        content.encode("utf-8"),
+                        mime_map.get(artifact.format, "text/plain"),
+                    )
                 )
-                artifact.size_bytes = len(encoded)
-                session.add(artifact)
+
+            if uploads:
+                await asyncio.gather(
+                    *(
+                        self._storage.put(key, data, mime)
+                        for key, data, mime in uploads
+                    )
+                )
+            return warnings, {key: len(data) for key, data, _ in uploads}
         except Exception as exc:
             logger.warning(
-                "DeepSeek post-processing skipped for job %s: %s", job.id, exc
+                "DeepSeek post-processing skipped for job %s: %s", job_id, exc
             )
+            return [], {}
 
     async def _fail(self, session: AsyncSession, job: Job, error_code: str) -> None:
         if job.status in {"completed", "failed"}:
