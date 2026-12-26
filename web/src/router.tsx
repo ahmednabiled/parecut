@@ -7,6 +7,7 @@ import {
   loadDashboard,
   loadJobEditor,
   loadLanding,
+  loadMcpDocs,
   loadNewJob,
 } from "./lib/routePreload";
 
@@ -17,6 +18,7 @@ const ForgotPassword = lazy(() => import("./pages/ForgotPassword"));
 const JobEditor = lazy(loadJobEditor);
 const Landing = lazy(loadLanding);
 const Login = lazy(() => import("./pages/Login"));
+const McpDocs = lazy(loadMcpDocs);
 const NewJob = lazy(loadNewJob);
 const Privacy = lazy(() => import("./pages/Privacy"));
 const Refund = lazy(() => import("./pages/Refund"));
@@ -56,6 +58,7 @@ export default function AppRoutes() {
     <Suspense fallback={<PageLoader />}>
       <Routes>
         <Route path="/landing" element={<Landing />} />
+        <Route path="/mcp" element={<McpDocs />} />
         <Route path="/terms" element={<Terms />} />
         <Route path="/privacy" element={<Privacy />} />
         <Route path="/refund" element={<Refund />} />

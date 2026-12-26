@@ -4,6 +4,7 @@ import { useAuth } from "../auth/useAuth";
 import CreditAmount from "../components/CreditAmount";
 import Icon from "../components/Icon";
 import LaunchFilm from "../components/LaunchFilm";
+import { prefetchMcpDocs } from "../lib/routePreload";
 
 type FlowBranch = "all" | "restore" | "separate" | "cut";
 
@@ -32,9 +33,9 @@ const PIPELINE_STAGES = [
   {
     step: "04",
     name: "Mixed-language transcription",
-    engine: "WhisperX + Arabic dialect + Nemotron-3",
+    engine: "WhisperX + Arabic dialect + DeepSeek + Nemotron-3",
     detail:
-      "Produces word-level aligned transcripts across English and 6 Arabic dialects (plus Auto), merged by script and confidence with speaker attribution.",
+      "Dual-pass ASR across English and 6 Arabic dialects (plus Auto), context-edited by DeepSeek so code-switched English stays in English and colloquial Arabic stays natural, with speaker attribution.",
   },
   {
     step: "05",
@@ -443,7 +444,9 @@ const STACK_ITEMS: Array<{ label: string; mono?: boolean }> = [
   { label: "Sidon 48 kHz" },
   { label: "Demucs" },
   { label: "WhisperX" },
+  { label: "DeepSeek" },
   { label: "Nemotron-3" },
+  { label: "parecut-mcp", mono: true },
   { label: "SRT · VTT", mono: true },
   { label: "DaVinci Resolve" },
   { label: "Premiere Pro" },
@@ -460,12 +463,256 @@ const LANDING_PACKS = [
 ];
 
 const LANDING_RATES = [
+  { name: "Real-time Studio FX & stem merge", value: "0", suffix: "free" },
   { name: "Noise reduction", value: "1", suffix: "/ min" },
   { name: "Music separation", value: "2", suffix: "/ min" },
   { name: "Speaker separation", value: "2", suffix: "/ min" },
   { name: "Transcribe & rough cut", value: "2–3", suffix: "/ min" },
   { name: "Enhance (De-Reverb + Studio)", value: "3–4", suffix: "/ min" },
 ];
+
+const LANDING_MCP_CONFIG = JSON.stringify(
+  {
+    mcpServers: {
+      parecut: {
+        command: "npx",
+        args: ["-y", "parecut-mcp"],
+        env: {
+          PARECUT_API_KEY: "parecut_sk_YOUR_KEY_HERE",
+          PARECUT_BASE_URL: "https://parecut.com",
+        },
+      },
+    },
+  },
+  null,
+  2,
+);
+
+const MCP_TRACE_STEPS = [
+  {
+    step: "01",
+    tool: "parecut_upload_project",
+    args: './interview_raw.m4a · fps: "25"',
+    result: "draft ready · 0 credits",
+  },
+  {
+    step: "02",
+    tool: "parecut_apply_effect",
+    args: 'effect: "enhance" · dereverb: true · wav',
+    result: "Sidon 48 kHz + Condenser done",
+  },
+  {
+    step: "03",
+    tool: "parecut_apply_effect",
+    args: 'effect: "transcribe" · ar (egyptian) + en',
+    result: "ROUGH-CUT.md + SRT generated",
+  },
+  {
+    step: "04",
+    tool: "parecut_download_artifact",
+    args: 'artifact: "enhanced_wav" → ./clean/',
+    result: "saved enhanced.wav locally",
+  },
+];
+
+function McpShowcase({ signedIn }: { signedIn: boolean }) {
+  const [tab, setTab] = useState<"trace" | "config">("trace");
+  const [copied, setCopied] = useState(false);
+
+  async function copyConfig() {
+    try {
+      await navigator.clipboard.writeText(LANDING_MCP_CONFIG);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failures in restricted environments.
+    }
+  }
+
+  return (
+    <div className="mt-12 grid gap-5 lg:grid-cols-12">
+      <div className="flex flex-col justify-between rounded-3xl border border-outline-variant bg-surface-container-low p-7 sm:p-8 lg:col-span-5">
+        <div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-on-surface-variant">
+              Zero-dependency stdio server
+            </span>
+            <span className="rounded-full border border-outline-variant px-2.5 py-0.5 font-mono text-[11px] text-on-surface-variant">
+              10 tools
+            </span>
+          </div>
+
+          <h3 className="mt-4 text-[22px] font-semibold leading-[1.25] tracking-[-0.015em] text-on-surface sm:text-[24px]">
+            Upload, process, and download without leaving your agent.
+          </h3>
+
+          <ol className="mt-5 space-y-3 border-t border-outline-variant pt-5 text-[13px] leading-5 text-on-surface-variant">
+            <li className="flex gap-3">
+              <span className="font-mono text-[11px] text-on-surface">01</span>
+              <span>
+                Upload raw audio or video straight from your local disk to a
+                zero-cost draft.
+              </span>
+            </li>
+            <li className="flex gap-3">
+              <span className="font-mono text-[11px] text-on-surface">02</span>
+              <span>
+                Run AI enhance, denoise, stem separation, or bilingual
+                transcription using your own credit balance.
+              </span>
+            </li>
+            <li className="flex gap-3">
+              <span className="font-mono text-[11px] text-on-surface">03</span>
+              <span>
+                Read{" "}
+                <span className="font-mono text-[12px] text-on-surface">
+                  ROUGH-CUT.md
+                </span>
+                , edit captions or speaker roles, and save finished stems back
+                to your folder.
+              </span>
+            </li>
+          </ol>
+
+          <div className="mt-6 flex flex-wrap gap-1.5 font-mono text-[11px] text-on-surface-variant">
+            {["Claude Desktop", "Cursor", "Antigravity", "OpenCode"].map(
+              (client) => (
+                <span
+                  key={client}
+                  className="rounded-full border border-outline-variant bg-surface-container-lowest px-2.5 py-1"
+                >
+                  {client}
+                </span>
+              ),
+            )}
+          </div>
+        </div>
+
+        <div className="mt-7 flex flex-wrap items-center gap-2.5 pt-2">
+          <Link
+            to="/mcp"
+            onMouseEnter={prefetchMcpDocs}
+            onFocus={prefetchMcpDocs}
+            className="inline-flex h-10 items-center gap-2 rounded-full bg-primary px-5 text-[13px] font-medium text-on-primary transition-colors duration-150 ease-standard hover:bg-[#dcdcdc] active:bg-[#c9c9c9]"
+          >
+            Read MCP guide
+            <Icon name="arrow_forward" size={15} />
+          </Link>
+          <Link
+            to={signedIn ? "/settings" : "/register"}
+            className="inline-flex h-10 items-center rounded-full border border-outline px-4 text-[13px] font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high"
+          >
+            {signedIn ? "Create API key" : "Get API key"}
+          </Link>
+        </div>
+      </div>
+
+      <div className="flex flex-col overflow-hidden rounded-3xl border border-outline-variant bg-surface-container-lowest lg:col-span-7">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant bg-surface-container-low px-4 py-3 sm:px-5">
+          <div
+            role="tablist"
+            aria-label="MCP preview mode"
+            className="flex items-center gap-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "trace"}
+              onClick={() => setTab("trace")}
+              className={`rounded-full px-3.5 py-1.5 text-[12px] font-medium transition-colors duration-150 ease-standard ${
+                tab === "trace"
+                  ? "bg-primary text-on-primary"
+                  : "text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
+              }`}
+            >
+              Agent run
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "config"}
+              onClick={() => setTab("config")}
+              className={`rounded-full px-3.5 py-1.5 text-[12px] font-medium transition-colors duration-150 ease-standard ${
+                tab === "config"
+                  ? "bg-primary text-on-primary"
+                  : "text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
+              }`}
+            >
+              MCP config
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="hidden font-mono text-[11px] text-on-surface-variant sm:inline">
+              npx -y parecut-mcp
+            </span>
+            <button
+              type="button"
+              onClick={copyConfig}
+              className="inline-flex h-7 items-center gap-1.5 rounded-full border border-outline-variant px-3 font-mono text-[11px] text-on-surface-variant transition-colors duration-150 ease-standard hover:border-outline hover:text-on-surface"
+            >
+              <Icon name={copied ? "check" : "content_copy"} size={13} />
+              {copied ? "Copied JSON" : "Copy JSON"}
+            </button>
+          </div>
+        </div>
+
+        {tab === "trace" ? (
+          <div className="flex flex-1 flex-col justify-between p-5 sm:p-6">
+            <div className="rounded-2xl border border-outline-variant/80 bg-surface-container-low px-4 py-3 text-[13px] leading-5 text-on-surface">
+              <span className="mr-2 font-mono text-[11px] uppercase tracking-[0.08em] text-on-surface-variant">
+                Prompt
+              </span>
+              “Upload <span className="font-mono text-[12px]">./interview_raw.m4a</span>,
+              run AI enhance with De-Reverb, transcribe Arabic + English, and save
+              the WAV into <span className="font-mono text-[12px]">./clean/</span>.”
+            </div>
+
+            <ol className="mt-4 divide-y divide-outline-variant/60 overflow-hidden rounded-2xl border border-outline-variant bg-surface">
+              {MCP_TRACE_STEPS.map((item) => (
+                <li
+                  key={item.step}
+                  className="grid gap-1.5 px-4 py-3 font-mono text-[12px] sm:grid-cols-[1fr_auto] sm:items-center sm:gap-4"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-on-surface-variant">
+                        {item.step}
+                      </span>
+                      <span className="truncate font-medium text-on-surface">
+                        {item.tool}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate pl-6 text-[11px] text-on-surface-variant">
+                      {item.args}
+                    </p>
+                  </div>
+                  <span className="pl-6 text-[11px] text-on-surface-variant sm:pl-0 sm:text-right">
+                    {item.result}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ) : (
+          <div className="flex flex-1 flex-col justify-between p-5 sm:p-6">
+            <pre className="overflow-x-auto rounded-2xl border border-outline-variant bg-surface p-4 font-mono text-[12px] leading-6 text-on-surface">
+              <code>{LANDING_MCP_CONFIG}</code>
+            </pre>
+            <p className="mt-3 text-[12px] text-on-surface-variant">
+              Paste into your MCP client config (Claude Desktop, Cursor,
+              Antigravity, or OpenCode) and replace{" "}
+              <span className="font-mono text-on-surface">
+                PARECUT_API_KEY
+              </span>{" "}
+              with a personal key from Settings.
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function buildPreviewPeaks(mode: "dialogue" | "music" | "gated"): number[] {
   const count = 160;
@@ -561,8 +808,8 @@ export default function Landing() {
   return (
     <div className="min-h-screen overflow-x-clip bg-surface text-on-surface antialiased">
       <header className="sticky top-0 z-30 border-b border-outline-variant/60 bg-surface/85 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-6">
-          <Link to="/" className="shrink-0">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-6 md:grid md:grid-cols-[1fr_auto_1fr]">
+          <Link to="/" className="shrink-0 justify-self-start">
             <img
               src="/brand/login-logo.png"
               alt="Parecut"
@@ -576,41 +823,49 @@ export default function Landing() {
 
           <nav
             aria-label="Landing navigation"
-            className="hidden items-center gap-1 text-[14px] text-on-surface-variant md:flex"
+            className="hidden items-center justify-center gap-0.5 text-[14px] text-on-surface-variant md:flex"
           >
             <a
               href="#launch-film"
-              className="rounded-full px-4 py-2 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
+              className="rounded-full px-3.5 py-2 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
             >
               Film
             </a>
             <a
               href="#capabilities"
-              className="rounded-full px-4 py-2 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
+              className="rounded-full px-3.5 py-2 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
             >
               Capabilities
             </a>
+            <Link
+              to="/mcp"
+              onMouseEnter={prefetchMcpDocs}
+              onFocus={prefetchMcpDocs}
+              className="rounded-full px-3.5 py-2 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
+            >
+              MCP
+            </Link>
             <a
               href="#architecture"
-              className="rounded-full px-4 py-2 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
+              className="rounded-full px-3.5 py-2 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
             >
               Architecture
             </a>
             <a
               href="#pipeline"
-              className="rounded-full px-4 py-2 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
+              className="rounded-full px-3.5 py-2 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
             >
               Pipeline
             </a>
             <a
               href="#pricing"
-              className="rounded-full px-4 py-2 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
+              className="rounded-full px-3.5 py-2 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
             >
               Pricing
             </a>
           </nav>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-end gap-2 justify-self-end">
             {me ? (
               <Link
                 to="/"
@@ -640,25 +895,40 @@ export default function Landing() {
       </header>
 
       <main>
-        <section className="px-6 pt-16 pb-20 sm:pt-24 sm:pb-28">
+        <section className="px-6 pt-12 pb-16 sm:pt-18 sm:pb-22">
           <div className="mx-auto max-w-4xl text-center">
-            <h1 className="text-[48px] font-semibold leading-[1.03] tracking-[-0.035em] sm:text-[68px] lg:text-[76px]">
+            <Link
+              to="/mcp"
+              onMouseEnter={prefetchMcpDocs}
+              onFocus={prefetchMcpDocs}
+              className="inline-flex items-center gap-2.5 rounded-full border border-outline-variant bg-surface-container-low py-1.5 pr-3.5 pl-2 text-[12px] text-on-surface-variant transition-colors duration-150 ease-standard hover:border-outline hover:text-on-surface"
+            >
+              <span className="rounded-full bg-primary px-2 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-on-primary">
+                MCP
+              </span>
+              <span>
+                Run Parecut directly from Claude, Cursor &amp; Antigravity
+              </span>
+              <Icon name="arrow_forward" size={14} />
+            </Link>
+
+            <h1 className="mt-7 text-[46px] font-semibold leading-[1.03] tracking-[-0.035em] sm:text-[66px] lg:text-[74px]">
               Raw audio in.
               <br />
               <span className="font-light italic text-on-surface-variant">
                 A clean cut out.
               </span>
             </h1>
-            <p className="mx-auto mt-6 max-w-[54ch] text-[17px] leading-[1.6] text-on-surface-variant sm:text-[19px]">
+            <p className="mx-auto mt-5 max-w-[54ch] text-[17px] leading-[1.6] text-on-surface-variant sm:text-[18px]">
               Studio-grade voice restoration, isolated stems, and waveform-snapped
               word-level{" "}
               <span className="font-mono text-[15px] text-on-surface">
                 ROUGH-CUT.md
               </span>{" "}
-              — engineered for DaVinci Resolve and Premiere Pro.
+              — engineered for DaVinci Resolve, Premiere Pro, and local AI agents.
             </p>
 
-            <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
               {me ? (
                 <Link
                   to="/new"
@@ -687,11 +957,11 @@ export default function Landing() {
             </div>
           </div>
 
-          <div className="mx-auto mt-14 w-full max-w-6xl sm:mt-16">
+          <div className="mx-auto mt-12 w-full max-w-6xl sm:mt-14">
             <LaunchFilm />
           </div>
 
-          <div className="mx-auto mt-14 w-full max-w-5xl text-center">
+          <div className="mx-auto mt-12 w-full max-w-5xl text-center">
             <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-on-surface-variant/80">
               Built for your post stack
             </p>
@@ -727,20 +997,20 @@ export default function Landing() {
 
         <section
           id="capabilities"
-          className="scroll-mt-20 px-6 py-20 sm:py-28"
+          className="scroll-mt-20 border-t border-outline-variant/60 px-6 py-16 sm:py-24"
         >
           <div className="mx-auto max-w-6xl">
             <div className="mx-auto max-w-2xl text-center">
               <p className="font-mono text-[12px] text-on-surface-variant">
                 Built for real shoots
               </p>
-              <h2 className="mt-3 text-[34px] font-semibold leading-[1.1] tracking-[-0.025em] sm:text-[44px]">
+              <h2 className="mt-3 text-[34px] font-semibold leading-[1.1] tracking-[-0.025em] sm:text-[42px]">
                 Everything between raw audio and your NLE timeline.
               </h2>
             </div>
 
-            <div className="mt-14 grid gap-5 lg:grid-cols-12">
-              <div className="flex flex-col justify-between rounded-3xl border border-outline-variant bg-surface-container p-8 transition-colors duration-150 ease-standard hover:border-outline/70 sm:p-10 lg:col-span-7">
+            <div className="mt-12 grid gap-5 lg:grid-cols-12">
+              <div className="flex flex-col justify-between rounded-3xl border border-outline-variant bg-surface-container p-7 transition-colors duration-150 ease-standard hover:border-outline/70 sm:p-9 lg:col-span-7">
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <p className="font-mono text-[12px] text-on-surface-variant">
@@ -750,7 +1020,7 @@ export default function Landing() {
                       MP3 · 48 kHz WAV
                     </span>
                   </div>
-                  <h3 className="mt-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.015em] sm:text-[28px]">
+                  <h3 className="mt-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.015em] sm:text-[26px]">
                     Strip room echo and noise, isolate dialogue, keep music separate.
                   </h3>
                   <p className="mt-3 max-w-[54ch] text-[15px] leading-6 text-on-surface-variant">
@@ -760,7 +1030,7 @@ export default function Landing() {
                 </div>
 
                 {/* Continuous mirrored waveform preview matching the Timeline editor */}
-                <div className="mt-8 space-y-2 rounded-2xl border border-outline-variant bg-surface-container-lowest p-4">
+                <div className="mt-7 space-y-2 rounded-2xl border border-outline-variant bg-surface-container-lowest p-4">
                   {PREVIEW_LANES.map((lane) => (
                     <div
                       key={lane.label}
@@ -782,7 +1052,7 @@ export default function Landing() {
                 </div>
               </div>
 
-              <div className="flex flex-col justify-between rounded-3xl border border-outline-variant bg-surface-container-low p-8 transition-colors duration-150 ease-standard hover:border-outline/70 sm:p-10 lg:col-span-5">
+              <div className="flex flex-col justify-between rounded-3xl border border-outline-variant bg-surface-container-low p-7 transition-colors duration-150 ease-standard hover:border-outline/70 sm:p-9 lg:col-span-5">
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <p className="font-mono text-[12px] text-on-surface-variant">
@@ -807,7 +1077,7 @@ export default function Landing() {
                 </div>
 
                 {/* Real word-level markdown table preview */}
-                <div className="mt-8 overflow-hidden rounded-2xl border border-outline-variant bg-surface-container-lowest font-mono text-[11px]">
+                <div className="mt-7 overflow-hidden rounded-2xl border border-outline-variant bg-surface-container-lowest font-mono text-[11px]">
                   <div className="grid grid-cols-[4.8rem_4.8rem_1fr] border-b border-outline-variant bg-surface-container-low px-3.5 py-2 text-on-surface-variant">
                     <span>In (TC)</span>
                     <span>Out (TC)</span>
@@ -832,7 +1102,7 @@ export default function Landing() {
                 </div>
               </div>
 
-              <div className="flex flex-col justify-between rounded-3xl border border-outline-variant bg-surface-container-low p-8 transition-colors duration-150 ease-standard hover:border-outline/70 sm:p-10 lg:col-span-5">
+              <div className="flex flex-col justify-between rounded-3xl border border-outline-variant bg-surface-container-low p-7 transition-colors duration-150 ease-standard hover:border-outline/70 sm:p-9 lg:col-span-5">
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <p className="font-mono text-[12px] text-on-surface-variant">
@@ -846,12 +1116,13 @@ export default function Landing() {
                     Colloquial Arabic that stays colloquial.
                   </h3>
                   <p className="mt-3 text-[15px] leading-6 text-on-surface-variant">
-                    Dedicated dialectal Arabic ASR with dialect-tuned prompts plus
-                    WhisperX English and Nemotron-3 speaker diarization.
+                    Dual-pass dialectal Arabic ASR and WhisperX English edited by
+                    DeepSeek so code-switched terms stay in Latin script, paired with
+                    Nemotron-3 speaker diarization.
                   </p>
                 </div>
 
-                <div className="mt-8 flex flex-wrap gap-2 font-mono text-[11px]">
+                <div className="mt-7 flex flex-wrap gap-2 font-mono text-[11px]">
                   {[
                     "Egyptian · مصري",
                     "Gulf · خليجي",
@@ -875,23 +1146,23 @@ export default function Landing() {
                 </div>
               </div>
 
-              <div className="flex flex-col justify-between rounded-3xl border border-outline-variant bg-surface-container p-8 transition-colors duration-150 ease-standard hover:border-outline/70 sm:p-10 lg:col-span-7">
+              <div className="flex flex-col justify-between rounded-3xl border border-outline-variant bg-surface-container p-7 transition-colors duration-150 ease-standard hover:border-outline/70 sm:p-9 lg:col-span-7">
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <p className="font-mono text-[12px] text-on-surface-variant">
-                      04 · Non-destructive timeline
+                      04 · Non-destructive NLE timeline
                     </p>
                     <span className="inline-flex items-center gap-1 rounded-full border border-outline-variant px-3 py-1 font-mono text-[11px] text-on-surface-variant">
-                      <CreditAmount value={0} suffix="draft" size={12} />
+                      <CreditAmount value={0} suffix="Studio FX" size={12} />
                     </span>
                   </div>
-                  <h3 className="mt-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.015em] sm:text-[28px]">
-                    Audition every layer in sync before exporting.
+                  <h3 className="mt-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.015em] sm:text-[26px]">
+                    Audition, tune, and blend stems in real time.
                   </h3>
                   <p className="mt-3 max-w-[54ch] text-[15px] leading-6 text-on-surface-variant">
-                    Projects open as free drafts. Solo and compare stems in the Web
-                    Audio timeline, edit captions inline, switch speaker roles, and
-                    export SRT or{" "}
+                    Zoom with Alt+wheel, dial per-track real-time Studio FX, marquee
+                    multi-select tracks to merge custom blends, edit captions inline,
+                    and export SRT or{" "}
                     <span className="font-mono text-[13px] text-on-surface">
                       ROUGH-CUT.md
                     </span>{" "}
@@ -899,7 +1170,7 @@ export default function Landing() {
                   </p>
                 </div>
 
-                <div className="mt-8 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-outline-variant bg-surface-container-lowest px-4 py-3.5">
+                <div className="mt-7 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-outline-variant bg-surface-container-lowest px-4 py-3.5">
                   <div className="flex items-center gap-3">
                     <span className="grid size-9 place-items-center rounded-full bg-primary text-on-primary">
                       <Icon name="play_arrow" size={18} />
@@ -910,13 +1181,13 @@ export default function Landing() {
                   </div>
                   <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
                     <span className="rounded-full bg-primary px-3 py-1 font-medium text-on-primary">
-                      Auto-solo
+                      Studio FX
+                    </span>
+                    <span className="rounded-full border border-outline-variant px-3 py-1 text-on-surface-variant">
+                      Merge stems
                     </span>
                     <span className="rounded-full border border-outline-variant px-3 py-1 text-on-surface-variant">
                       Captions · SRT
-                    </span>
-                    <span className="rounded-full border border-outline-variant px-3 py-1 text-on-surface-variant">
-                      ROUGH-CUT.md
                     </span>
                   </div>
                 </div>
@@ -926,22 +1197,43 @@ export default function Landing() {
         </section>
 
         <section
-          id="architecture"
-          className="scroll-mt-20 px-6 py-20 sm:py-28"
+          id="mcp"
+          className="scroll-mt-20 border-t border-outline-variant/60 px-6 py-16 sm:py-24"
         >
           <div className="mx-auto max-w-6xl">
-            <div className="mb-10 flex flex-wrap items-end justify-between gap-4">
-              <div className="max-w-2xl">
-                <p className="font-mono text-[12px] text-on-surface-variant">
-                  Signal architecture
-                </p>
-                <h2 className="mt-3 text-[34px] font-semibold leading-[1.1] tracking-[-0.025em] sm:text-[42px]">
-                  One recording, parallel non-destructive outputs.
-                </h2>
-              </div>
+            <div className="mx-auto max-w-2xl text-center">
               <p className="font-mono text-[12px] text-on-surface-variant">
-                Click any branch to isolate
+                Local agent integration · parecut-mcp
               </p>
+              <h2 className="mt-3 text-[34px] font-semibold leading-[1.1] tracking-[-0.025em] sm:text-[42px]">
+                Drive Parecut straight from your AI agent.
+              </h2>
+              <p className="mx-auto mt-4 max-w-[54ch] text-[15px] leading-6 text-on-surface-variant">
+                Connect Claude Desktop, Cursor, Antigravity, or OpenCode in one
+                JSON block. Agents upload local files, run GPU effects, inspect{" "}
+                <span className="font-mono text-[13px] text-on-surface">
+                  ROUGH-CUT.md
+                </span>
+                , and save finished stems back to disk.
+              </p>
+            </div>
+
+            <McpShowcase signedIn={Boolean(me)} />
+          </div>
+        </section>
+
+        <section
+          id="architecture"
+          className="scroll-mt-20 border-t border-outline-variant/60 px-6 py-16 sm:py-24"
+        >
+          <div className="mx-auto max-w-6xl">
+            <div className="mx-auto mb-10 max-w-2xl text-center">
+              <p className="font-mono text-[12px] text-on-surface-variant">
+                Signal architecture · Click any branch to isolate
+              </p>
+              <h2 className="mt-3 text-[34px] font-semibold leading-[1.1] tracking-[-0.025em] sm:text-[42px]">
+                One recording, parallel non-destructive outputs.
+              </h2>
             </div>
             <SignalFlowMap />
           </div>
@@ -949,30 +1241,28 @@ export default function Landing() {
 
         <section
           id="pipeline"
-          className="scroll-mt-20 border-b border-outline-variant px-6 py-20"
+          className="scroll-mt-20 border-t border-outline-variant/60 px-6 py-16 sm:py-24"
         >
-          <div className="mx-auto grid max-w-6xl gap-10 lg:grid-cols-[0.82fr_1.18fr]">
-            <div className="lg:sticky lg:top-24 lg:self-start">
+          <div className="mx-auto max-w-5xl">
+            <div className="mx-auto max-w-2xl text-center">
               <p className="font-mono text-[12px] text-on-surface-variant">
                 01–05 · Modular stages
               </p>
-              <h2 className="mt-3 text-[32px] font-semibold leading-10 tracking-[-0.02em]">
-                One recording.
-                <br />
-                Five modular stages.
+              <h2 className="mt-3 text-[34px] font-semibold leading-[1.1] tracking-[-0.025em] sm:text-[42px]">
+                One recording. Five modular stages.
               </h2>
-              <p className="mt-4 max-w-[46ch] text-[15px] leading-6 text-on-surface-variant">
+              <p className="mx-auto mt-4 max-w-[52ch] text-[15px] leading-6 text-on-surface-variant">
                 Every effect runs on demand as an isolated child job. The
                 original recording stays untouched on the timeline while new
                 stems and transcripts layer cleanly underneath.
               </p>
             </div>
 
-            <ol className="divide-y divide-outline-variant overflow-hidden rounded-2xl border border-outline-variant bg-surface-container">
+            <ol className="mt-12 divide-y divide-outline-variant overflow-hidden rounded-3xl border border-outline-variant bg-surface-container">
               {PIPELINE_STAGES.map((stage) => (
                 <li
                   key={stage.step}
-                  className="grid gap-3 px-6 py-5 sm:grid-cols-[2.5rem_1fr]"
+                  className="grid gap-3 px-6 py-5 sm:grid-cols-[2.5rem_1fr] sm:px-8 sm:py-6"
                 >
                   <span className="font-mono text-[13px] text-on-surface-variant">
                     {stage.step}
@@ -986,7 +1276,7 @@ export default function Landing() {
                         {stage.engine}
                       </span>
                     </div>
-                    <p className="mt-2 max-w-[58ch] text-[14px] leading-6 text-on-surface-variant">
+                    <p className="mt-2 max-w-[64ch] text-[14px] leading-6 text-on-surface-variant">
                       {stage.detail}
                     </p>
                   </div>
@@ -998,24 +1288,38 @@ export default function Landing() {
 
         <section
           id="deliverables"
-          className="scroll-mt-20 border-b border-outline-variant px-6 py-20"
+          className="scroll-mt-20 border-t border-outline-variant/60 px-6 py-16 sm:py-24"
         >
-          <div className="mx-auto grid max-w-6xl gap-8 lg:grid-cols-[1.15fr_0.85fr]">
-            <div>
-              <h2 className="text-[22px] font-medium leading-7 tracking-[-0.01em]">
-                Deliverables built for the NLE
-              </h2>
-              <p className="mt-2 max-w-[54ch] text-[15px] leading-6 text-on-surface-variant">
-                Download clean audio stems, frame-accurate cut specifications,
-                and edited caption files straight from the project inspector.
+          <div className="mx-auto max-w-6xl">
+            <div className="mx-auto max-w-2xl text-center">
+              <p className="font-mono text-[12px] text-on-surface-variant">
+                Deliverables &amp; workflow
               </p>
+              <h2 className="mt-3 text-[34px] font-semibold leading-[1.1] tracking-[-0.025em] sm:text-[42px]">
+                Built for the NLE, non-destructive by design.
+              </h2>
+              <p className="mx-auto mt-4 max-w-[54ch] text-[15px] leading-6 text-on-surface-variant">
+                Download clean stems, frame-accurate cut specs, and edited SRT
+                captions from the web inspector or straight through{" "}
+                <span className="font-mono text-[13px] text-on-surface">
+                  parecut-mcp
+                </span>
+                .
+              </p>
+            </div>
 
-              <div className="mt-6 overflow-hidden rounded-2xl border border-outline-variant bg-surface-container">
+            <div className="mt-12 grid gap-6 lg:grid-cols-[1.15fr_0.85fr]">
+              <div className="overflow-hidden rounded-3xl border border-outline-variant bg-surface-container">
+                <div className="border-b border-outline-variant bg-surface-container-low px-6 py-4">
+                  <h3 className="text-[15px] font-medium text-on-surface">
+                    Deliverables built for the NLE
+                  </h3>
+                </div>
                 <div className="divide-y divide-outline-variant">
                   {DELIVERABLES.map((item) => (
                     <div
                       key={item.artifact}
-                      className="grid gap-2 px-5 py-4 sm:grid-cols-[13rem_1fr] sm:items-baseline"
+                      className="grid gap-2 px-6 py-4 sm:grid-cols-[13rem_1fr] sm:items-baseline"
                     >
                       <div>
                         <p className="font-mono text-[13px] font-medium text-on-surface">
@@ -1032,60 +1336,60 @@ export default function Landing() {
                   ))}
                 </div>
               </div>
-            </div>
 
-            <div
-              id="workflow"
-              className="flex flex-col justify-between rounded-2xl border border-outline-variant bg-surface-container-low p-6"
-            >
-              <div>
-                <h2 className="text-[22px] font-medium leading-7 tracking-[-0.01em]">
-                  Non-destructive by design
-                </h2>
-                <p className="mt-2 text-[14px] leading-6 text-on-surface-variant">
-                  Projects open as zero-cost drafts. You only spend processing
-                  credits on the effects you run.
-                </p>
+              <div
+                id="workflow"
+                className="flex flex-col justify-between rounded-3xl border border-outline-variant bg-surface-container-low p-6 sm:p-7"
+              >
+                <div>
+                  <h3 className="text-[18px] font-medium leading-7 tracking-[-0.01em] text-on-surface">
+                    Non-destructive by design
+                  </h3>
+                  <p className="mt-1.5 text-[14px] leading-6 text-on-surface-variant">
+                    Projects open as zero-cost drafts. You only spend processing
+                    credits on the GPU effects you run.
+                  </p>
 
-                <ol className="mt-6 space-y-4">
-                  <li className="border-t border-outline-variant pt-4">
-                    <p className="inline-flex items-center gap-1.5 font-mono text-[12px] text-on-surface-variant">
-                      <span>Step 01 ·</span>
-                      <CreditAmount value={0} size={12} />
-                    </p>
-                    <p className="mt-1 text-[15px] font-medium text-on-surface">
-                      Upload source media as a draft
-                    </p>
-                    <p className="mt-1 text-[13px] leading-5 text-on-surface-variant">
-                      Set your timeline frame rate and open the multi-track
-                      editor immediately.
-                    </p>
-                  </li>
-                  <li className="border-t border-outline-variant pt-4">
-                    <p className="font-mono text-[12px] text-on-surface-variant">
-                      Step 02 · Pay per effect
-                    </p>
-                    <p className="mt-1 text-[15px] font-medium text-on-surface">
-                      Audition stems and apply effects on demand
-                    </p>
-                    <p className="mt-1 text-[13px] leading-5 text-on-surface-variant">
-                      Mute and unmute tracks in sync, tune studio polish
-                      parameters, and switch speaker roles without re-running ASR.
-                    </p>
-                  </li>
-                  <li className="border-t border-outline-variant pt-4">
-                    <p className="font-mono text-[12px] text-on-surface-variant">
-                      Step 03 · Automatic refunds
-                    </p>
-                    <p className="mt-1 text-[15px] font-medium text-on-surface">
-                      Export stems, SRT captions, and ROUGH-CUT.md
-                    </p>
-                    <p className="mt-1 text-[13px] leading-5 text-on-surface-variant">
-                      Credits reserve when a run starts and refund automatically
-                      if any stage fails.
-                    </p>
-                  </li>
-                </ol>
+                  <ol className="mt-6 space-y-4">
+                    <li className="border-t border-outline-variant pt-4">
+                      <p className="inline-flex items-center gap-1.5 font-mono text-[12px] text-on-surface-variant">
+                        <span>Step 01 ·</span>
+                        <CreditAmount value={0} size={12} />
+                      </p>
+                      <p className="mt-1 text-[15px] font-medium text-on-surface">
+                        Upload source media as a draft
+                      </p>
+                      <p className="mt-1 text-[13px] leading-5 text-on-surface-variant">
+                        Set your timeline frame rate and open the multi-track
+                        editor immediately.
+                      </p>
+                    </li>
+                    <li className="border-t border-outline-variant pt-4">
+                      <p className="font-mono text-[12px] text-on-surface-variant">
+                        Step 02 · Pay per effect
+                      </p>
+                      <p className="mt-1 text-[15px] font-medium text-on-surface">
+                        Audition, tune Studio FX, and merge stems
+                      </p>
+                      <p className="mt-1 text-[13px] leading-5 text-on-surface-variant">
+                        Blend tracks in real time at zero credit cost and switch
+                        speaker roles without re-running ASR.
+                      </p>
+                    </li>
+                    <li className="border-t border-outline-variant pt-4">
+                      <p className="font-mono text-[12px] text-on-surface-variant">
+                        Step 03 · Automatic refunds
+                      </p>
+                      <p className="mt-1 text-[15px] font-medium text-on-surface">
+                        Export stems, SRT captions, and ROUGH-CUT.md
+                      </p>
+                      <p className="mt-1 text-[13px] leading-5 text-on-surface-variant">
+                        Credits reserve when a run starts and refund automatically
+                        if any stage fails.
+                      </p>
+                    </li>
+                  </ol>
+                </div>
               </div>
             </div>
           </div>
@@ -1093,64 +1397,64 @@ export default function Landing() {
 
         <section
           id="pricing"
-          className="scroll-mt-20 border-b border-outline-variant px-6 py-20"
+          className="scroll-mt-20 border-t border-outline-variant/60 px-6 py-16 sm:py-24"
         >
           <div className="mx-auto max-w-6xl">
-            <div className="flex flex-wrap items-end justify-between gap-4">
-              <div className="max-w-xl">
-                <p className="font-mono text-[12px] text-on-surface-variant">
-                  Pay-as-you-go credits
-                </p>
-                <h2 className="mt-3 text-[32px] font-semibold leading-10 tracking-[-0.02em]">
-                  Top up what you use. Credits never expire.
-                </h2>
-              </div>
+            <div className="mx-auto max-w-2xl text-center">
               <p className="font-mono text-[12px] text-on-surface-variant">
-                100 free credits on signup · No subscription
+                Pay-as-you-go credits
+              </p>
+              <h2 className="mt-3 text-[34px] font-semibold leading-[1.1] tracking-[-0.025em] sm:text-[42px]">
+                Top up what you use. Credits never expire.
+              </h2>
+              <p className="mt-3 font-mono text-[12px] text-on-surface-variant">
+                100 free credits on signup · No subscription · Works in web &amp; MCP
               </p>
             </div>
 
-            <div className="mt-10 grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
-              <div className="rounded-2xl border border-outline-variant bg-surface-container p-6">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h3 className="text-[16px] font-medium text-on-surface">
-                    One-time top-up packs
-                  </h3>
-                  <span className="font-mono text-[12px] text-on-surface-variant">
-                    200 credits per $1 base
-                  </span>
-                </div>
+            <div className="mt-12 grid gap-6 lg:grid-cols-[1.15fr_0.85fr]">
+              <div className="flex flex-col justify-between rounded-3xl border border-outline-variant bg-surface-container p-6 sm:p-7">
+                <div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h3 className="text-[16px] font-medium text-on-surface">
+                      One-time top-up packs
+                    </h3>
+                    <span className="font-mono text-[12px] text-on-surface-variant">
+                      200 credits per $1 base
+                    </span>
+                  </div>
 
-                <div className="mt-5 grid gap-3 sm:grid-cols-3">
-                  {LANDING_PACKS.map((pack) => (
-                    <div
-                      key={pack.price}
-                      className="rounded-xl border border-outline-variant bg-surface-container-low p-4 transition-colors duration-150 ease-standard hover:border-outline"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xl font-semibold text-on-surface">
-                          {pack.price}
-                        </span>
-                        {pack.bonus ? (
-                          <span className="rounded-lg bg-primary px-2 py-0.5 font-mono text-[10px] font-medium text-on-primary">
-                            {pack.bonus}
+                  <div className="mt-5 grid gap-3 sm:grid-cols-3">
+                    {LANDING_PACKS.map((pack) => (
+                      <div
+                        key={pack.price}
+                        className="rounded-2xl border border-outline-variant bg-surface-container-low p-4 transition-colors duration-150 ease-standard hover:border-outline"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-xl font-semibold text-on-surface">
+                            {pack.price}
                           </span>
-                        ) : null}
+                          {pack.bonus ? (
+                            <span className="rounded-full bg-primary px-2 py-0.5 font-mono text-[10px] font-medium text-on-primary">
+                              {pack.bonus}
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="mt-2 font-mono text-[13px] text-on-surface-variant">
+                          <CreditAmount value={pack.credits} size={13} />
+                        </p>
                       </div>
-                      <p className="mt-2 font-mono text-[13px] text-on-surface-variant">
-                        <CreditAmount value={pack.credits} size={13} />
-                      </p>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
 
-                <p className="mt-5 text-[13px] leading-5 text-on-surface-variant">
+                <p className="mt-6 text-[13px] leading-5 text-on-surface-variant">
                   Every effect displays its exact credit cost before running, and
                   failed jobs are refunded automatically.
                 </p>
               </div>
 
-              <div className="flex flex-col justify-between rounded-2xl border border-outline-variant bg-surface-container-low p-6">
+              <div className="flex flex-col justify-between rounded-3xl border border-outline-variant bg-surface-container-low p-6 sm:p-7">
                 <div>
                   <h3 className="text-[16px] font-medium text-on-surface">
                     Compute-weighted rates
@@ -1177,7 +1481,7 @@ export default function Landing() {
                   </dl>
                 </div>
 
-                <div className="mt-5 rounded-xl border border-outline-variant bg-surface-container p-4">
+                <div className="mt-5 rounded-2xl border border-outline-variant bg-surface-container p-4">
                   <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-on-surface-variant">
                     Example · 10-minute video
                   </p>
@@ -1196,16 +1500,20 @@ export default function Landing() {
           </div>
         </section>
 
-        <section className="px-6 py-20 sm:py-28">
-          <div className="mx-auto max-w-6xl rounded-3xl border border-outline-variant bg-surface-container px-8 py-16 text-center sm:px-14 sm:py-24">
-            <h2 className="text-[36px] font-semibold leading-[1.08] tracking-[-0.025em] sm:text-[52px]">
+        <section className="border-t border-outline-variant/60 px-6 py-16 sm:py-24">
+          <div className="mx-auto max-w-6xl rounded-3xl border border-outline-variant bg-surface-container px-8 py-14 text-center sm:px-14 sm:py-20">
+            <h2 className="text-[36px] font-semibold leading-[1.08] tracking-[-0.025em] sm:text-[50px]">
               Ready for the dark suite.
             </h2>
             <p className="mx-auto mt-4 max-w-[46ch] text-[16px] leading-7 text-on-surface-variant">
-              Start with 100 free credits and run your own shoot audio through
-              the pipeline. No card required.
+              Start with 100 free credits and run your own shoot audio in the
+              browser or through{" "}
+              <span className="font-mono text-[14px] text-on-surface">
+                parecut-mcp
+              </span>
+              . No card required.
             </p>
-            <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
               {me ? (
                 <Link
                   to="/"
@@ -1229,6 +1537,15 @@ export default function Landing() {
                   </Link>
                 </>
               )}
+              <Link
+                to="/mcp"
+                onMouseEnter={prefetchMcpDocs}
+                onFocus={prefetchMcpDocs}
+                className="inline-flex h-12 items-center gap-2 rounded-full border border-outline-variant px-6 text-[15px] font-medium text-on-surface-variant transition-colors duration-150 ease-standard hover:border-outline hover:bg-surface-container-high hover:text-on-surface"
+              >
+                MCP guide
+                <Icon name="arrow_forward" size={16} />
+              </Link>
             </div>
           </div>
         </section>
@@ -1249,6 +1566,14 @@ export default function Landing() {
             </a>
           </div>
           <div className="flex flex-wrap items-center gap-5">
+            <Link
+              to="/mcp"
+              onMouseEnter={prefetchMcpDocs}
+              onFocus={prefetchMcpDocs}
+              className="transition-colors duration-150 ease-standard hover:text-on-surface"
+            >
+              MCP Guide
+            </Link>
             <Link
               to="/terms"
               className="transition-colors duration-150 ease-standard hover:text-on-surface"
