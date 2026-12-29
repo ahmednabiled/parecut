@@ -1,11 +1,11 @@
 # Parecut MCP Server (`parecut-mcp`)
 
-Zero-dependency local MCP server for [Parecut](https://parecut.com). Lets AI agents (Claude Desktop, Cursor, Antigravity, OpenCode, Windsurf) upload raw audio/video straight from your local disk, run Parecut's AI audio restoration (**Sidon 48 kHz + De-Reverb + condenser voicing**), standalone **DeepFilterNet3** noise reduction, stem separation, and bilingual Arabic/English transcription, edit transcripts & speaker roles, read `ROUGH-CUT.md`, and download processed stems back to your local project folder.
+Zero-dependency local MCP server for [Parecut](https://parecut.com). Works with any MCP-compatible AI agent or client to upload raw audio/video straight from your local disk, run Parecut's AI audio restoration (**Sidon 48 kHz + De-Reverb + condenser voicing**), standalone **DeepFilterNet3** noise reduction, stem separation, and bilingual Arabic/English transcription, edit transcripts & speaker roles, read `ROUGH-CUT.md`, and download processed stems back to your local project folder.
 
 ## Setup
 
 1. Create a personal API key in **https://parecut.com/settings** (`parecut_sk_...`).
-2. Add this server to your MCP client config (e.g. `claude_desktop_config.json`, Cursor MCP settings, or Antigravity `mcp_config.json`):
+2. Add this server to your MCP client's JSON configuration:
 
 ```json
 {

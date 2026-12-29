@@ -2,7 +2,7 @@
 /**
  * Parecut Local MCP Server (stdio JSON-RPC 2.0, zero external dependencies).
  *
- * Lets local AI agents (Claude Desktop, Cursor, Antigravity, OpenCode, etc.)
+ * Works with any local MCP-compatible AI agent or client to
  * upload local audio/video files straight from disk to Parecut R2, run
  * standalone Noise Reduction (DeepFilterNet3), AI Enhancement (Sidon 48 kHz +
  * De-Reverb + condenser voicing), stem separation, bilingual AR/EN
