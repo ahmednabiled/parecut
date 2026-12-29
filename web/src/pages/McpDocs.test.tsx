@@ -39,10 +39,10 @@ describe("McpDocs", () => {
       screen.getByRole("heading", { name: /drive parecut straight from your ai agent/i }),
     ).toBeInTheDocument();
 
-    expect(screen.getByText(/claude_desktop_config\.json/i)).toBeInTheDocument();
+    expect(screen.getByText(/standard mcpservers json/i)).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("tab", { name: /^cursor$/i }));
-    expect(screen.getByText(/\.cursor\/mcp\.json/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: /command & env/i }));
+    expect(screen.getByText(/direct stdio server fields/i)).toBeInTheDocument();
 
     for (const tool of [
       "parecut_balance",

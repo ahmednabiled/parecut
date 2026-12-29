@@ -575,13 +575,13 @@ function McpShowcase({ signedIn }: { signedIn: boolean }) {
           </ol>
 
           <div className="mt-6 flex flex-wrap gap-1.5 font-mono text-[11px] text-on-surface-variant">
-            {["Claude Desktop", "Cursor", "Antigravity", "OpenCode"].map(
-              (client) => (
+            {["Any MCP client", "stdio JSON-RPC", "Node.js 18+", "Zero dependencies"].map(
+              (spec) => (
                 <span
-                  key={client}
+                  key={spec}
                   className="rounded-full border border-outline-variant bg-surface-container-lowest px-2.5 py-1"
                 >
-                  {client}
+                  {spec}
                 </span>
               ),
             )}
@@ -700,8 +700,7 @@ function McpShowcase({ signedIn }: { signedIn: boolean }) {
               <code>{LANDING_MCP_CONFIG}</code>
             </pre>
             <p className="mt-3 text-[12px] text-on-surface-variant">
-              Paste into your MCP client config (Claude Desktop, Cursor,
-              Antigravity, or OpenCode) and replace{" "}
+              Paste into any MCP-compatible client&rsquo;s JSON config and replace{" "}
               <span className="font-mono text-on-surface">
                 PARECUT_API_KEY
               </span>{" "}
@@ -1194,8 +1193,8 @@ export default function Landing() {
                 Drive Parecut straight from your AI agent.
               </h2>
               <p className="mx-auto mt-4 max-w-[54ch] text-[15px] leading-6 text-on-surface-variant">
-                Connect Claude Desktop, Cursor, Antigravity, or OpenCode in one
-                JSON block. Agents upload local files, run GPU effects, inspect{" "}
+                Works with any MCP-compatible AI agent or client in one JSON
+                block. Agents upload local files, run GPU effects, inspect{" "}
                 <span className="font-mono text-[13px] text-on-surface">
                   ROUGH-CUT.md
                 </span>

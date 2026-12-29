@@ -101,9 +101,9 @@ export default function ApiKeysPanel() {
             API keys &amp; local MCP
           </h2>
           <p className="mt-1 text-[13px] leading-5 text-on-surface-variant">
-            Use a personal API key to let local AI agents (Claude, Cursor,
-            Antigravity) upload audio from your disk, apply Parecut effects, and
-            download stems or{" "}
+            Use a personal API key to let any MCP-compatible local AI agent
+            upload audio from your disk, apply Parecut effects, and download
+            stems or{" "}
             <code className="font-mono text-[12px] text-on-surface">
               ROUGH-CUT.md
             </code>

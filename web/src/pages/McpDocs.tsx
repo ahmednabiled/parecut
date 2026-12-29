@@ -3,41 +3,16 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../auth/useAuth";
 import Icon from "../components/Icon";
 
-type ClientId = "claude" | "cursor" | "antigravity" | "opencode";
+type ConfigFormatId = "json" | "stdio";
 
-interface ClientGuide {
-  id: ClientId;
+interface ConfigFormatGuide {
+  id: ConfigFormatId;
   label: string;
-  configPath: string;
+  subtitle: string;
   note: string;
+  snippet: string;
+  copyLabel: string;
 }
-
-const MCP_CLIENTS: ClientGuide[] = [
-  {
-    id: "claude",
-    label: "Claude Desktop",
-    configPath: "~/Library/Application Support/Claude/claude_desktop_config.json (macOS) · %APPDATA%\\Claude\\claude_desktop_config.json (Windows)",
-    note: "Paste into your Claude Desktop config file, then restart Claude Desktop.",
-  },
-  {
-    id: "cursor",
-    label: "Cursor",
-    configPath: ".cursor/mcp.json (project) · ~/.cursor/mcp.json (global)",
-    note: "Add to Cursor Settings → Tools & MCP or save directly into mcp.json.",
-  },
-  {
-    id: "antigravity",
-    label: "Antigravity",
-    configPath: "~/.gemini/antigravity/mcp_config.json",
-    note: "Paste into your Antigravity MCP config or ask the agent to register it for you.",
-  },
-  {
-    id: "opencode",
-    label: "Windsurf / OpenCode",
-    configPath: "MCP servers JSON config in your client settings",
-    note: "Works with any stdio-compatible MCP client running Node.js 18+.",
-  },
-];
 
 const MCP_CONFIG_SNIPPET = JSON.stringify(
   {
@@ -55,6 +30,30 @@ const MCP_CONFIG_SNIPPET = JSON.stringify(
   null,
   2,
 );
+
+const MCP_STDIO_SNIPPET = `Command: npx
+Args:    -y parecut-mcp
+Env:     PARECUT_API_KEY=parecut_sk_YOUR_KEY_HERE
+         PARECUT_BASE_URL=https://parecut.com`;
+
+const MCP_CONFIG_FORMATS: ConfigFormatGuide[] = [
+  {
+    id: "json",
+    label: "JSON config",
+    subtitle: "Standard mcpServers JSON · Any stdio MCP client (Node.js 18+)",
+    note: "Paste into your MCP client's server configuration file and replace PARECUT_API_KEY with your personal key from Settings.",
+    snippet: MCP_CONFIG_SNIPPET,
+    copyLabel: "Copy JSON",
+  },
+  {
+    id: "stdio",
+    label: "Command & env",
+    subtitle: "Direct stdio server fields · For clients with a UI form or CLI",
+    note: "Use these fields if your MCP client registers servers by command, arguments, and environment variables instead of JSON.",
+    snippet: MCP_STDIO_SNIPPET,
+    copyLabel: "Copy fields",
+  },
+];
 
 const MCP_TOOLS: Array<{
   name: string;
@@ -152,11 +151,12 @@ const EXAMPLE_PROMPTS: Array<{
 
 export default function McpDocs() {
   const { me } = useAuth();
-  const [activeClient, setActiveClient] = useState<ClientId>("claude");
+  const [activeFormat, setActiveFormat] = useState<ConfigFormatId>("json");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const selectedClient =
-    MCP_CLIENTS.find((c) => c.id === activeClient) ?? MCP_CLIENTS[0];
+  const selectedFormat =
+    MCP_CONFIG_FORMATS.find((f) => f.id === activeFormat) ??
+    MCP_CONFIG_FORMATS[0];
 
   async function copyText(id: string, value: string) {
     try {
@@ -259,10 +259,10 @@ export default function McpDocs() {
               Drive Parecut straight from your AI agent.
             </h1>
             <p className="mx-auto mt-5 max-w-[58ch] text-[16px] leading-[1.65] text-on-surface-variant sm:text-[18px]">
-              Connect Claude Desktop, Cursor, Antigravity, Windsurf, or OpenCode
-              directly to your Parecut account. Upload files from disk, run Sidon
-              48 kHz restoration or bilingual Arabic/English transcription, edit
-              captions, and download stems back to your local folder.
+              Works with any MCP-compatible AI agent or client. Upload files
+              from disk, run Sidon 48 kHz restoration or bilingual
+              Arabic/English transcription, edit captions, and download stems
+              back to your local folder.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
@@ -359,30 +359,30 @@ export default function McpDocs() {
               </div>
             </div>
 
-            {/* Client Config Card */}
+            {/* Client-Agnostic Config Card */}
             <div className="mt-8 overflow-hidden rounded-2xl border border-outline-variant bg-surface-container">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant bg-surface-container-low px-5 py-3.5">
                 <div
                   role="tablist"
-                  aria-label="MCP client configuration"
+                  aria-label="MCP configuration format"
                   className="flex flex-wrap items-center gap-1.5"
                 >
-                  {MCP_CLIENTS.map((client) => {
-                    const active = client.id === activeClient;
+                  {MCP_CONFIG_FORMATS.map((fmt) => {
+                    const active = fmt.id === activeFormat;
                     return (
                       <button
-                        key={client.id}
+                        key={fmt.id}
                         type="button"
                         role="tab"
                         aria-selected={active}
-                        onClick={() => setActiveClient(client.id)}
+                        onClick={() => setActiveFormat(fmt.id)}
                         className={`h-8 rounded-full px-3.5 text-[12px] font-medium transition-colors duration-150 ease-standard ${
                           active
                             ? "bg-primary text-on-primary"
                             : "border border-outline-variant text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
                         }`}
                       >
-                        {client.label}
+                        {fmt.label}
                       </button>
                     );
                   })}
@@ -390,26 +390,26 @@ export default function McpDocs() {
 
                 <button
                   type="button"
-                  onClick={() => void copyText("config", MCP_CONFIG_SNIPPET)}
+                  onClick={() => void copyText("config", selectedFormat.snippet)}
                   className="inline-flex h-8 items-center gap-1.5 rounded-full border border-outline px-3.5 text-[12px] font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high"
                 >
                   <Icon
                     name={copiedId === "config" ? "check" : "content_copy"}
                     size={14}
                   />
-                  {copiedId === "config" ? "Copied JSON" : "Copy JSON"}
+                  {copiedId === "config" ? "Copied" : selectedFormat.copyLabel}
                 </button>
               </div>
 
               <div className="p-5 sm:p-6">
                 <p className="font-mono text-[11px] text-on-surface-variant">
-                  {selectedClient.configPath}
+                  {selectedFormat.subtitle}
                 </p>
                 <p className="mt-1 text-[13px] text-on-surface-variant">
-                  {selectedClient.note}
+                  {selectedFormat.note}
                 </p>
                 <pre className="mt-4 overflow-x-auto rounded-xl border border-outline-variant bg-surface-container-lowest p-4 font-mono text-[12px] leading-6 text-on-surface">
-                  {MCP_CONFIG_SNIPPET}
+                  {selectedFormat.snippet}
                 </pre>
               </div>
             </div>
