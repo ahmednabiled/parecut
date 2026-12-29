@@ -255,11 +255,7 @@ export default function McpDocs() {
         {/* Centered Hero */}
         <section className="border-b border-outline-variant/60 px-6 py-16 sm:py-24">
           <div className="mx-auto max-w-3xl text-center">
-            <span className="inline-flex items-center gap-2 rounded-full border border-outline-variant bg-surface-container px-3.5 py-1 font-mono text-[11px] text-on-surface-variant">
-              <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
-              parecut-mcp · Local Model Context Protocol server
-            </span>
-            <h1 className="mt-6 text-[40px] font-semibold leading-[1.06] tracking-[-0.03em] sm:text-[56px]">
+            <h1 className="text-[40px] font-semibold leading-[1.06] tracking-[-0.03em] sm:text-[56px]">
               Drive Parecut straight from your AI agent.
             </h1>
             <p className="mx-auto mt-5 max-w-[58ch] text-[16px] leading-[1.65] text-on-surface-variant sm:text-[18px]">

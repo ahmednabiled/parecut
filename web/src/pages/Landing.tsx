@@ -895,24 +895,9 @@ export default function Landing() {
       </header>
 
       <main>
-        <section className="px-6 pt-12 pb-16 sm:pt-18 sm:pb-22">
+        <section className="px-6 pt-16 pb-16 sm:pt-22 sm:pb-22">
           <div className="mx-auto max-w-4xl text-center">
-            <Link
-              to="/mcp"
-              onMouseEnter={prefetchMcpDocs}
-              onFocus={prefetchMcpDocs}
-              className="inline-flex items-center gap-2.5 rounded-full border border-outline-variant bg-surface-container-low py-1.5 pr-3.5 pl-2 text-[12px] text-on-surface-variant transition-colors duration-150 ease-standard hover:border-outline hover:text-on-surface"
-            >
-              <span className="rounded-full bg-primary px-2 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-on-primary">
-                MCP
-              </span>
-              <span>
-                Run Parecut directly from Claude, Cursor &amp; Antigravity
-              </span>
-              <Icon name="arrow_forward" size={14} />
-            </Link>
-
-            <h1 className="mt-7 text-[46px] font-semibold leading-[1.03] tracking-[-0.035em] sm:text-[66px] lg:text-[74px]">
+            <h1 className="text-[46px] font-semibold leading-[1.03] tracking-[-0.035em] sm:text-[66px] lg:text-[74px]">
               Raw audio in.
               <br />
               <span className="font-light italic text-on-surface-variant">
