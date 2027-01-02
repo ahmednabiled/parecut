@@ -200,6 +200,34 @@ export class ParecutContainer extends DurableObject<Env> {
   }
 }
 
+const SEO_STATIC_FILES = new Set([
+  "/favicon.png",
+  "/robots.txt",
+  "/sitemap.xml",
+  "/llms.txt",
+  "/site.webmanifest",
+]);
+
+const SEO_PUBLIC_ROUTES = new Set([
+  "/",
+  "/podcast-audio-enhancer",
+  "/noise-reduction",
+  "/audio-enhancement",
+  "/arabic-transcription",
+  "/mcp",
+  "/terms",
+  "/privacy",
+  "/refund",
+  "/landing",
+]);
+
+function normalizePathname(pathname: string): string {
+  if (pathname.length > 1 && pathname.endsWith("/")) {
+    return pathname.slice(0, -1);
+  }
+  return pathname || "/";
+}
+
 function isEdgeCacheableRequest(request: Request, url: URL): boolean {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return false;
@@ -212,7 +240,7 @@ function isEdgeCacheableRequest(request: Request, url: URL): boolean {
   if (
     path.startsWith("/assets/") ||
     path.startsWith("/brand/") ||
-    path === "/favicon.png" ||
+    SEO_STATIC_FILES.has(path) ||
     path === "/api/auth/config" ||
     (path.startsWith("/media/") && !path.endsWith(".mp4"))
   ) {
@@ -234,6 +262,7 @@ function edgeCacheTtlSeconds(pathname: string): number {
   ) {
     return 604_800;
   }
+  if (SEO_STATIC_FILES.has(pathname)) return 3600;
   if (pathname === "/api/auth/config") return 300;
   return 300;
 }
@@ -266,9 +295,14 @@ export default {
 
     if (edgeCache) {
       const keyedUrl = new URL(url.toString());
-      // Collapse all SPA shell routes onto a single edge cache entry per deploy version.
+      // Keep separate edge cache entries per public SEO route so route-specific
+      // server-injected titles, canonicals, and JSON-LD stay exact, while
+      // collapsing private/dynamic app routes onto one shared SPA entry.
       if (isSpaHtml) {
-        keyedUrl.pathname = "/__spa_index__";
+        const normalized = normalizePathname(url.pathname);
+        keyedUrl.pathname = SEO_PUBLIC_ROUTES.has(normalized)
+          ? normalized
+          : "/__spa_index__";
         keyedUrl.search = "";
       }
       const acceptEncoding = (request.headers.get("accept-encoding") || "").toLowerCase();

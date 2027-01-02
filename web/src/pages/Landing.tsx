@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../auth/useAuth";
 import CreditAmount from "../components/CreditAmount";
 import Icon from "../components/Icon";
 import LaunchFilm from "../components/LaunchFilm";
-import { prefetchMcpDocs } from "../lib/routePreload";
+import { prefetchFeatureSeoPage, prefetchMcpDocs } from "../lib/routePreload";
+import { usePageSeo } from "../lib/seo";
 
 type FlowBranch = "all" | "restore" | "separate" | "cut";
 
@@ -801,8 +802,41 @@ function PreviewWaveform({ peaks, color }: { peaks: number[]; color: string }) {
   );
 }
 
+const LANDING_FAQS = [
+  {
+    q: "How does Parecut's AI audio enhancement compare to podcast studio mics?",
+    a: "Parecut chains DeepFilterNet3 noise reduction, UVR De-Reverb room echo removal, Sidon 48 kHz speech restoration, and warm condenser-mic voicing with two-pass loudness normalization (-16 LUFS), turning laptop or field recordings into broadcast-ready 48 kHz WAV or MP3 masters.",
+  },
+  {
+    q: "Can I remove background noise without altering my microphone tone?",
+    a: "Yes. Noise reduction runs as its own standalone DeepFilterNet3 pass (1 credit per audio minute) so recordings made on a good microphone keep their natural character while room hum, fan noise, and handling noise are removed.",
+  },
+  {
+    q: "How much does Parecut cost? Is there a monthly subscription?",
+    a: "No subscription is required. New accounts start with 100 free credits (no card required). Pay-as-you-go packs start at 200 credits per $1 and never expire. Enhancing (with De-Reverb) and transcribing a 10-minute podcast or video costs 60 credits ($0.30). Real-time Studio FX and stem merging are free.",
+  },
+  {
+    q: "Does Parecut support Arabic and English mixed podcast transcription?",
+    a: "Yes. Parecut runs dual-pass dialectal Arabic ASR (Egyptian, Gulf, Levantine, Maghrebi, Iraqi, MSA, or Auto) alongside WhisperX English, context-edited by DeepSeek so English terms stay in Latin script, paired with Nemotron-3 speaker diarization and frame-accurate ROUGH-CUT.md / SRT exports.",
+  },
+  {
+    q: "Can I automate Parecut from an AI agent?",
+    a: "Yes. Install the zero-dependency parecut-mcp server (npx -y parecut-mcp) with any MCP-compatible AI agent to upload local audio/video, run noise reduction, audio enhancement, or transcription, inspect ROUGH-CUT.md, and save finished stems back to disk.",
+  },
+];
+
 export default function Landing() {
   const { me } = useAuth();
+  const { pathname } = useLocation();
+
+  usePageSeo({
+    title:
+      "Parecut — AI Audio Enhancement, Podcast Noise Reduction & Rough-Cut Editor",
+    description:
+      "Studio-grade AI audio enhancement, podcast noise reduction, room echo de-reverb, stem separation, and frame-accurate Arabic/English rough cuts. Start free with 100 credits.",
+    canonicalPath: "/",
+    robots: pathname === "/landing" ? "noindex, follow" : "index, follow",
+  });
 
   return (
     <div className="min-h-screen overflow-x-clip bg-surface text-on-surface antialiased">
@@ -903,9 +937,9 @@ export default function Landing() {
                 A clean cut out.
               </span>
             </h1>
-            <p className="mx-auto mt-5 max-w-[54ch] text-[17px] leading-[1.6] text-on-surface-variant sm:text-[18px]">
-              Studio-grade voice restoration, isolated stems, and waveform-snapped
-              word-level{" "}
+            <p className="mx-auto mt-5 max-w-[56ch] text-[17px] leading-[1.6] text-on-surface-variant sm:text-[18px]">
+              Studio-grade AI audio enhancement, podcast noise reduction,
+              isolated stems, and waveform-snapped{" "}
               <span className="font-mono text-[15px] text-on-surface">
                 ROUGH-CUT.md
               </span>{" "}
@@ -1484,6 +1518,35 @@ export default function Landing() {
           </div>
         </section>
 
+        <section
+          id="faq"
+          className="scroll-mt-20 border-t border-outline-variant/60 px-6 py-16 sm:py-24"
+        >
+          <div className="mx-auto max-w-4xl">
+            <div className="mx-auto max-w-2xl text-center">
+              <p className="font-mono text-[12px] text-on-surface-variant">
+                Frequently asked questions
+              </p>
+              <h2 className="mt-3 text-[34px] font-semibold leading-[1.1] tracking-[-0.025em] sm:text-[42px]">
+                Audio enhancement, noise reduction &amp; pricing.
+              </h2>
+            </div>
+
+            <dl className="mt-12 divide-y divide-outline-variant overflow-hidden rounded-3xl border border-outline-variant bg-surface-container">
+              {LANDING_FAQS.map((faq) => (
+                <div key={faq.q} className="px-6 py-5 sm:px-8 sm:py-6">
+                  <dt className="text-[16px] font-medium text-on-surface">
+                    {faq.q}
+                  </dt>
+                  <dd className="mt-2 text-[14px] leading-6 text-on-surface-variant">
+                    {faq.a}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </section>
+
         <section className="border-t border-outline-variant/60 px-6 py-16 sm:py-24">
           <div className="mx-auto max-w-6xl rounded-3xl border border-outline-variant bg-surface-container px-8 py-14 text-center sm:px-14 sm:py-20">
             <h2 className="text-[36px] font-semibold leading-[1.08] tracking-[-0.025em] sm:text-[50px]">
@@ -1536,80 +1599,125 @@ export default function Landing() {
       </main>
 
       <footer className="border-t border-outline-variant/60 bg-surface">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-8 text-[13px] text-on-surface-variant">
-          <div className="flex flex-wrap items-center gap-4">
-            <span className="font-mono text-[12px] tracking-[0.22em] text-on-surface">
-              PARECUT
+        <div className="mx-auto max-w-6xl px-6 py-8 text-[13px] text-on-surface-variant">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-outline-variant/50 pb-6">
+            <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-on-surface-variant">
+              Solutions
             </span>
-            <span>AI audio engineering and rough-cut preparation</span>
-            <a
-              href="mailto:hello@parecut.com"
-              className="transition-colors duration-150 ease-standard hover:text-on-surface"
+            <nav
+              aria-label="Audio solutions"
+              className="flex flex-wrap items-center gap-x-5 gap-y-2"
             >
-              hello@parecut.com
-            </a>
+              <Link
+                to="/podcast-audio-enhancer"
+                onMouseEnter={prefetchFeatureSeoPage}
+                onFocus={prefetchFeatureSeoPage}
+                className="transition-colors duration-150 ease-standard hover:text-on-surface"
+              >
+                Podcast Audio Enhancer
+              </Link>
+              <Link
+                to="/noise-reduction"
+                onMouseEnter={prefetchFeatureSeoPage}
+                onFocus={prefetchFeatureSeoPage}
+                className="transition-colors duration-150 ease-standard hover:text-on-surface"
+              >
+                AI Noise Reduction
+              </Link>
+              <Link
+                to="/audio-enhancement"
+                onMouseEnter={prefetchFeatureSeoPage}
+                onFocus={prefetchFeatureSeoPage}
+                className="transition-colors duration-150 ease-standard hover:text-on-surface"
+              >
+                AI Audio Enhancement
+              </Link>
+              <Link
+                to="/arabic-transcription"
+                onMouseEnter={prefetchFeatureSeoPage}
+                onFocus={prefetchFeatureSeoPage}
+                className="transition-colors duration-150 ease-standard hover:text-on-surface"
+              >
+                Arabic &amp; English Transcription
+              </Link>
+              <Link
+                to="/mcp"
+                onMouseEnter={prefetchMcpDocs}
+                onFocus={prefetchMcpDocs}
+                className="transition-colors duration-150 ease-standard hover:text-on-surface"
+              >
+                MCP Guide
+              </Link>
+            </nav>
           </div>
-          <div className="flex flex-wrap items-center gap-5">
-            <Link
-              to="/mcp"
-              onMouseEnter={prefetchMcpDocs}
-              onFocus={prefetchMcpDocs}
-              className="transition-colors duration-150 ease-standard hover:text-on-surface"
-            >
-              MCP Guide
-            </Link>
-            <Link
-              to="/terms"
-              className="transition-colors duration-150 ease-standard hover:text-on-surface"
-            >
-              Terms
-            </Link>
-            <Link
-              to="/privacy"
-              className="transition-colors duration-150 ease-standard hover:text-on-surface"
-            >
-              Privacy
-            </Link>
-            <Link
-              to="/refund"
-              className="transition-colors duration-150 ease-standard hover:text-on-surface"
-            >
-              Refund Policy
-            </Link>
-            <span aria-hidden="true" className="text-outline">
-              ·
-            </span>
-            {me ? (
-              <>
-                <Link
-                  to="/"
-                  className="transition-colors duration-150 ease-standard hover:text-on-surface"
-                >
-                  Dashboard
-                </Link>
-                <Link
-                  to="/new"
-                  className="transition-colors duration-150 ease-standard hover:text-on-surface"
-                >
-                  New project
-                </Link>
-              </>
-            ) : (
-              <>
-                <Link
-                  to="/login"
-                  className="transition-colors duration-150 ease-standard hover:text-on-surface"
-                >
-                  Sign in
-                </Link>
-                <Link
-                  to="/register"
-                  className="transition-colors duration-150 ease-standard hover:text-on-surface"
-                >
-                  Create account
-                </Link>
-              </>
-            )}
+
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-6">
+            <div className="flex flex-wrap items-center gap-4">
+              <span className="font-mono text-[12px] tracking-[0.22em] text-on-surface">
+                PARECUT
+              </span>
+              <span>AI audio enhancement, podcast noise reduction &amp; rough cuts</span>
+              <a
+                href="mailto:hello@parecut.com"
+                className="transition-colors duration-150 ease-standard hover:text-on-surface"
+              >
+                hello@parecut.com
+              </a>
+            </div>
+            <div className="flex flex-wrap items-center gap-5">
+              <Link
+                to="/terms"
+                className="transition-colors duration-150 ease-standard hover:text-on-surface"
+              >
+                Terms
+              </Link>
+              <Link
+                to="/privacy"
+                className="transition-colors duration-150 ease-standard hover:text-on-surface"
+              >
+                Privacy
+              </Link>
+              <Link
+                to="/refund"
+                className="transition-colors duration-150 ease-standard hover:text-on-surface"
+              >
+                Refund Policy
+              </Link>
+              <span aria-hidden="true" className="text-outline">
+                ·
+              </span>
+              {me ? (
+                <>
+                  <Link
+                    to="/"
+                    className="transition-colors duration-150 ease-standard hover:text-on-surface"
+                  >
+                    Dashboard
+                  </Link>
+                  <Link
+                    to="/new"
+                    className="transition-colors duration-150 ease-standard hover:text-on-surface"
+                  >
+                    New project
+                  </Link>
+                </>
+              ) : (
+                <>
+                  <Link
+                    to="/login"
+                    className="transition-colors duration-150 ease-standard hover:text-on-surface"
+                  >
+                    Sign in
+                  </Link>
+                  <Link
+                    to="/register"
+                    className="transition-colors duration-150 ease-standard hover:text-on-surface"
+                  >
+                    Create account
+                  </Link>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </footer>

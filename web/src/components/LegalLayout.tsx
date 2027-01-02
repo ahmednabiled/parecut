@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+import { usePageSeo } from "../lib/seo";
 import Icon from "./Icon";
 
 export default function LegalLayout({
@@ -11,6 +12,13 @@ export default function LegalLayout({
   updatedAt: string;
   children: ReactNode;
 }) {
+  const { pathname } = useLocation();
+  usePageSeo({
+    title: `${title} | Parecut`,
+    description: `${title} for Parecut AI audio enhancement, podcast noise reduction, and rough-cut preparation.`,
+    canonicalPath: pathname || "/",
+  });
+
   return (
     <div className="min-h-screen bg-surface text-on-surface antialiased">
       <header className="sticky top-0 z-30 border-b border-outline-variant/60 bg-surface/85 backdrop-blur-md">
@@ -19,11 +27,14 @@ export default function LegalLayout({
             <img
               src="/brand/login-logo.png"
               alt="Parecut"
+              width={572}
+              height={600}
+              decoding="async"
               className="h-9 w-auto"
             />
           </Link>
           <Link
-            to="/landing"
+            to="/"
             className="inline-flex h-9 items-center gap-1.5 rounded-full border border-outline px-4 text-[13px] font-medium text-on-surface-variant transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
           >
             <Icon name="arrow_back" size={15} />
@@ -49,7 +60,7 @@ export default function LegalLayout({
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-4 px-6 py-8 text-[13px] text-on-surface-variant">
           <div className="flex items-center gap-4">
             <Link
-              to="/landing"
+              to="/"
               className="font-mono text-[12px] tracking-[0.22em] text-on-surface"
             >
               PARECUT
