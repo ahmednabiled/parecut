@@ -1,0 +1,24 @@
+# Parecut
+
+> AI audio enhancement, podcast noise reduction, stem separation, and frame-accurate Arabic/English rough-cut preparation — engineered for podcasters, video editors (DaVinci Resolve, Premiere Pro), and MCP-compatible AI agents.
+
+## Core Capabilities
+- **AI Noise Reduction (DeepFilterNet3):** Removes room tone, HVAC hum, fan noise, and background chatter while preserving natural vocal transients (`1 credit/min`).
+- **AI Audio Enhancement & De-Reverb (UVR De-Reverb + Sidon 48 kHz + Condenser Voicing):** Removes noise and room echo, restores full-band 48 kHz studio speech, and finishes with warm condenser-mic voicing and two-pass loudness normalization (`3–4 credits/min`).
+- **Podcast Stem & Speaker Separation (Demucs + Nemotron-3):** Isolates dialogue from music beds and exports per-speaker gated tracks (`2 credits/min`).
+- **Real-Time Browser Studio FX & Stem Merging (0 credits):** Non-destructive per-track EQ, de-esser, gate, compressor, limiter, and multi-track stem blending directly in the Web Audio timeline at zero credit cost.
+- **Bilingual Arabic & English Transcription + ROUGH-CUT.md (WhisperX + Dialectal Arabic ASR + DeepSeek + Nemotron-3):** Supports English and 6 Arabic dialects (Egyptian, Gulf, Levantine, Maghrebi, Iraqi, MSA) with word-level waveform-snapped SMPTE timecodes, inline caption editing, SRT export, and speaker-role rough cuts (`2–3 credits/min`).
+- **Local MCP Server (`parecut-mcp`):** Zero-dependency stdio MCP server (`npx -y parecut-mcp`) for any MCP-compatible AI agent to upload local audio/video, run GPU effects, read `ROUGH-CUT.md`, and download processed stems back to disk.
+
+## Pricing
+- **100 free credits on signup**, no card required, no monthly subscription, credits never expire.
+- **Pay-as-you-go packs:** 200 credits per $1 base ($2 to $100 packs, up to +20% bonus).
+- **Example:** Enhancing (with De-Reverb) + transcribing a 10-minute podcast or video costs 60 credits ($0.30).
+
+## Key Pages
+- [Homepage](https://parecut.com/)
+- [AI Podcast Audio Enhancer](https://parecut.com/podcast-audio-enhancer)
+- [AI Noise Reduction](https://parecut.com/noise-reduction)
+- [AI Audio Enhancement & Voice Restoration](https://parecut.com/audio-enhancement)
+- [Arabic & English Transcription](https://parecut.com/arabic-transcription)
+- [Parecut MCP Server Guide](https://parecut.com/mcp)

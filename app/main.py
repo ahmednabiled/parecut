@@ -8,10 +8,12 @@ mimetypes.add_type("image/webp", ".webp")
 mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("video/mp4", ".mp4")
 mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+mimetypes.add_type("application/xml", ".xml")
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -23,6 +25,7 @@ from app.events import InMemoryEventBroker
 from app.ratelimit import RateLimiter
 from app.routers import auth, billing, jobs, profile, uploads
 from app.seed import reconcile_orphan_jobs, seed_demo
+from app.seo import render_seo_html
 from app.services.cleanup import periodic_cleanup
 from app.services.email import LogEmailSender, ResendEmailSender
 from app.services.pipeline import MockPipelineRunner
@@ -281,6 +284,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if assets.is_dir():
         app.mount("/assets", StaticFiles(directory=assets), name="assets")
 
+    index_template_cache: dict[str, tuple[int, str]] = {}
+
     @app.get("/{path:path}", include_in_schema=False)
     async def spa_fallback(path: str):
         if path == "api" or path.startswith("api/"):
@@ -298,7 +303,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         index = dist / "index.html"
         if index.is_file():
-            return FileResponse(index)
+            mtime_ns = index.stat().st_mtime_ns
+            cached = index_template_cache.get("index")
+            if cached is None or cached[0] != mtime_ns:
+                template_html = index.read_text(encoding="utf-8")
+                index_template_cache["index"] = (mtime_ns, template_html)
+            else:
+                template_html = cached[1]
+            rendered = render_seo_html(template_html, path)
+            return HTMLResponse(
+                content=rendered,
+                headers={"Cache-Control": "no-cache"},
+            )
         return PlainTextResponse(
             "Frontend build not found. Run `npm run build` in web/.",
             status_code=404,

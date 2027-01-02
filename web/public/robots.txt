@@ -1,0 +1,22 @@
+User-agent: *
+Allow: /
+Allow: /podcast-audio-enhancer
+Allow: /noise-reduction
+Allow: /audio-enhancement
+Allow: /arabic-transcription
+Allow: /mcp
+Allow: /terms
+Allow: /privacy
+Allow: /refund
+Disallow: /api/
+Disallow: /jobs/
+Disallow: /new
+Disallow: /billing
+Disallow: /settings
+Disallow: /login
+Disallow: /register
+Disallow: /forgot-password
+Disallow: /reset-password
+Disallow: /landing
+
+Sitemap: https://parecut.com/sitemap.xml

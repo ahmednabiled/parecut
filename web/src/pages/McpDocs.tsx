@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../auth/useAuth";
 import Icon from "../components/Icon";
+import { usePageSeo } from "../lib/seo";
 
 type ConfigFormatId = "json" | "stdio";
 
@@ -154,6 +155,14 @@ export default function McpDocs() {
   const [activeFormat, setActiveFormat] = useState<ConfigFormatId>("json");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  usePageSeo({
+    title:
+      "Parecut MCP Server (parecut-mcp) — AI Audio Enhancement & Transcription for AI Agents",
+    description:
+      "Zero-dependency local MCP server (npx -y parecut-mcp) for any MCP-compatible AI agent. Upload local audio/video, run noise reduction, AI enhancement, or transcription, and download stems.",
+    canonicalPath: "/mcp",
+  });
+
   const selectedFormat =
     MCP_CONFIG_FORMATS.find((f) => f.id === activeFormat) ??
     MCP_CONFIG_FORMATS[0];
@@ -190,7 +199,7 @@ export default function McpDocs() {
             className="hidden items-center justify-center gap-1 text-[14px] text-on-surface-variant md:flex"
           >
             <Link
-              to="/landing"
+              to="/"
               className="rounded-full px-4 py-2 transition-colors duration-150 ease-standard hover:bg-surface-container-high hover:text-on-surface"
             >
               Overview
@@ -526,7 +535,7 @@ export default function McpDocs() {
                 <Icon name="arrow_forward" size={16} />
               </Link>
               <Link
-                to="/landing"
+                to="/"
                 className="inline-flex h-11 items-center rounded-full border border-outline px-5 text-[14px] font-medium text-on-surface transition-colors duration-150 ease-standard hover:bg-surface-container-high"
               >
                 Back to overview
@@ -540,7 +549,7 @@ export default function McpDocs() {
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-8 text-[13px] text-on-surface-variant">
           <div className="flex flex-wrap items-center gap-4">
             <Link
-              to="/landing"
+              to="/"
               className="font-mono text-[12px] tracking-[0.22em] text-on-surface"
             >
               PARECUT

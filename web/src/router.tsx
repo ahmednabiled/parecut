@@ -5,6 +5,7 @@ import RequireAuth from "./auth/RequireAuth";
 import {
   loadAppShell,
   loadDashboard,
+  loadFeatureSeoPage,
   loadJobEditor,
   loadLanding,
   loadMcpDocs,
@@ -14,6 +15,7 @@ import {
 const AppShell = lazy(loadAppShell);
 const Billing = lazy(() => import("./pages/Billing"));
 const Dashboard = lazy(loadDashboard);
+const FeatureSeoPage = lazy(loadFeatureSeoPage);
 const ForgotPassword = lazy(() => import("./pages/ForgotPassword"));
 const JobEditor = lazy(loadJobEditor);
 const Landing = lazy(loadLanding);
@@ -58,6 +60,22 @@ export default function AppRoutes() {
     <Suspense fallback={<PageLoader />}>
       <Routes>
         <Route path="/landing" element={<Landing />} />
+        <Route
+          path="/podcast-audio-enhancer"
+          element={<FeatureSeoPage slug="podcast-audio-enhancer" />}
+        />
+        <Route
+          path="/noise-reduction"
+          element={<FeatureSeoPage slug="noise-reduction" />}
+        />
+        <Route
+          path="/audio-enhancement"
+          element={<FeatureSeoPage slug="audio-enhancement" />}
+        />
+        <Route
+          path="/arabic-transcription"
+          element={<FeatureSeoPage slug="arabic-transcription" />}
+        />
         <Route path="/mcp" element={<McpDocs />} />
         <Route path="/terms" element={<Terms />} />
         <Route path="/privacy" element={<Privacy />} />
